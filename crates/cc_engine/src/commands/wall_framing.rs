@@ -115,8 +115,16 @@ impl Command for WallFramingCreate {
             let Some((e, w)) = p.element(id).and_then(|e| e.as_wall().map(|w| (e, w))) else {
                 return Err(EngineError::invalid(format!("element {raw} is not a wall")));
             };
-            if w.arc().is_some() {
+            if w.is_curved() {
                 return Err(EngineError::invalid(format!("wall {raw} is curved: only straight walls are framed")));
+            }
+            if w.profile.is_some() {
+                return Err(EngineError::invalid(format!(
+                    "wall {raw} has an elevation profile: only walls with a level base and top are framed"
+                )));
+            }
+            if !w.cross_section.is_vertical() {
+                return Err(EngineError::invalid(format!("wall {raw} is slanted: only upright walls are framed")));
             }
             if p.wall_framing_of(id).is_some() {
                 return Err(EngineError::invalid(format!("wall {raw} is framed already")));

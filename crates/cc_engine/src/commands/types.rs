@@ -13,8 +13,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// Parameter names valid and unique, sound reference planes, lines and
-/// dimensions, at least one piece (a title block: sheet pieces only, within
-/// their limits), every piece resolves.
+/// dimensions, the right kind of pieces (a title block: sheet pieces only,
+/// within their limits; a detail component at least one), every piece
+/// resolves. A component may have no pieces while it is shaped: it starts
+/// empty, and `component_place` refuses it until it has one.
 pub(crate) fn validate(def: &ComponentDef) -> Result<()> {
     for (i, p) in def.params.iter().enumerate() {
         if !expr::is_valid_name(&p.name) {
@@ -27,7 +29,7 @@ pub(crate) fn validate(def: &ComponentDef) -> Result<()> {
     let title_block = def.kind == cc_core::ComponentKind::TitleBlock;
     let two_d = def.kind.is_2d();
     let detail = def.kind == cc_core::ComponentKind::Detail;
-    if (def.items.is_empty() && !two_d) || (detail && def.sheet.is_empty()) {
+    if detail && def.sheet.is_empty() {
         return Err(EngineError::invalid("the component has no pieces"));
     }
     if two_d && !def.items.is_empty() {
@@ -44,9 +46,14 @@ pub(crate) fn validate(def: &ComponentDef) -> Result<()> {
         return Err(EngineError::invalid(problem));
     }
     // Doors and windows are checked in a wall 15 cm thick, and need their opening.
-    if matches!(def.kind, cc_core::ComponentKind::Door | cc_core::ComponentKind::Window) && def.opening_size().is_none()
+    if matches!(
+        def.kind,
+        cc_core::ComponentKind::Door | cc_core::ComponentKind::Window | cc_core::ComponentKind::WallOpening
+    ) && def.opening_size().is_none()
     {
-        return Err(EngineError::invalid("a door or window needs an opening with a positive width and height"));
+        return Err(EngineError::invalid(
+            "a door, window or wall opening needs an opening with a positive width and height",
+        ));
     }
     if def.kind == cc_core::ComponentKind::Niche && (def.opening_size().is_none() || def.opening_depth().is_none()) {
         return Err(EngineError::invalid("a niche needs an opening with a positive width, height and depth"));
@@ -88,6 +95,21 @@ fn profile_patch(p: &cc_core::Project, data: &TypeData, patch: &Value) -> Result
     Ok(patch)
 }
 
+/// A wall type's layers' extents within their bounds (see
+/// [`cc_core::layer_extent`]); floors and roofs take none.
+fn check_layer_extents(data: &TypeData) -> Result<()> {
+    use cc_core::layer_extent;
+    match data {
+        TypeData::Wall { layers, .. } => {
+            layer_extent::check(layers).map_err(|(i, e)| EngineError::invalid(format!("layer {}: {e}", i + 1)))
+        }
+        TypeData::Floor { layers } | TypeData::Roof { layers, .. } if layer_extent::any(layers) => {
+            Err(EngineError::invalid("base_offset and height apply to the layers of wall types only"))
+        }
+        _ => Ok(()),
+    }
+}
+
 pub(crate) fn type_out(s: &Session, id: ElementTypeId) -> Value {
     super::query::type_json(s, id).unwrap_or_else(|| json!({ "id": id.0 }))
 }
@@ -100,6 +122,15 @@ pub(crate) fn type_out(s: &Session, id: ElementTypeId) -> Value {
 /// `profile_rotation_deg` and `profile_mirror`. `width`/`height` are the box of
 /// the turned profile; changing them alone re-points the type to a profile of
 /// that section, unturned and unmirrored.
+/// A pipe type takes `series` (a pipe series' code, name or id; null makes
+/// it a free type) and `size` (a row of the series), its diameter then
+/// following the row; a size the series lacks is refused (`unknown_size`).
+/// A wall type's `layers` (the whole list, exterior first) each take
+/// `material`, `thickness`, `function` and their own vertical extent:
+/// `base_offset` (meters from the wall's bottom: positive starts higher,
+/// negative runs below; within ±100 m; 0 when left out) and `height` (meters
+/// from the layer's own bottom, 0.001 to 1000, never past the wall's top;
+/// null or left out: up to the wall's top). Floors and roofs take neither.
 /// Changing a component's definition updates every type of that component,
 /// each keeping its own parameter values.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -135,7 +166,14 @@ impl Command for TypeSet {
             return Err(EngineError::invalid(format!("the name '{name}' is empty or already used")));
         }
         let params = self.params.as_ref().map(|patch| profile_patch(p, &ty.data, patch)).transpose()?;
+        let params = params.map(|patch| super::pipes::pipe_patch(p, &ty.data, patch)).transpose()?;
         let mut data = params.as_ref().map(|patch| patch_variant(&ty.data, patch)).transpose()?;
+        // A pipe type's size must be a row of its series (checked before the
+        // edit: finishing it would make a type of an unknown size free).
+        if let Some(d) = &data {
+            super::pipes::check_size(p, d)?;
+            check_layer_extents(d)?;
+        }
         // A new roof covering brings the framing it usually lies on, if none was chosen.
         if let (
             Some(TypeData::Roof { covering: Some(kind), framing, .. }),
@@ -450,12 +488,12 @@ pub fn starter_def(kind: ComponentKind) -> Option<ComponentDef> {
                 ..Default::default()
             }
         }
-        ComponentKind::Generic => {
-            ComponentDef { kind, items: vec![item(boxed(["1", "1", "1"]))], ..Default::default() }
-        }
+        // Empty: its pieces are the user's to draw.
+        ComponentKind::Generic => ComponentDef { kind, ..Default::default() },
         ComponentKind::Door => cc_core::openings::door_def(&names(), 0.8, 2.1, ""),
         ComponentKind::Window => cc_core::openings::window_def(&names(), 1.2, 1.2, 1.0, ""),
         ComponentKind::Niche => cc_core::openings::niche_def(&names(), (0.6, 0.6, 0.1, 0.9)),
+        ComponentKind::WallOpening => cc_core::openings::wall_opening_def(&names(), (0.9, 2.1, 0.0)),
         ComponentKind::TitleBlock | ComponentKind::Detail => return None,
     })
 }

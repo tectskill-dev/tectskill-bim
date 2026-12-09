@@ -28,8 +28,8 @@ impl Cell {
 pub struct Table {
     pub headers: Vec<&'static str>,
     pub rows: Vec<Row>,
-    /// Totals row aligned with `headers` (the first cell holds the row count);
-    /// empty when totals are hidden.
+    /// Totals row aligned with `headers` (the first cell holds the row count,
+    /// unless its column is totaled); empty when totals are hidden.
     pub totals: Vec<String>,
     /// A table under this one (a bending schedule's summary per diameter).
     pub summary: Option<Box<Table>>,
@@ -67,8 +67,8 @@ pub struct Row {
     pub heading: bool,
     /// A bar's shape drawn in cell `.0` instead of its text (bending schedules).
     pub sketch: Option<(usize, crate::bending::BarSketch)>,
-    /// A group's footer: how many elements it holds in its first cell, and
-    /// its totals in the totaled columns.
+    /// A group's footer: how many elements it holds in its first cell (unless
+    /// that column is totaled), and its totals in the totaled columns.
     pub footer: bool,
 }
 
@@ -109,13 +109,17 @@ enum Value {
     Power(f64),
     /// A plain quantity (fixture units).
     Number(f64),
+    /// A quantity written its own way (a bar's `Ø 12.5`, a slope's `2 %`),
+    /// with the number it filters and sorts by, in SI units (diameters in
+    /// meters, slopes as rise over run).
+    Measured(String, f64),
     Missing,
 }
 
 impl Value {
     fn cell(&self) -> Cell {
         match self {
-            Value::Text(s) => Cell::Text(s.clone()),
+            Value::Text(s) | Value::Measured(s, _) => Cell::Text(s.clone()),
             Value::Key(k) => Cell::Key(k),
             Value::Count(n) => Cell::Text(n.to_string()),
             Value::Length(v) => Cell::Text(format::meters(*v)),
@@ -126,7 +130,7 @@ impl Value {
             Value::Volume(v) => Cell::Text(format::volume(*v)),
             Value::Weight(v) => Cell::Text(format::quantity(format::Quantity::Mass, *v, 2)),
             Value::LinearMass(v) => Cell::Text(format::quantity(format::Quantity::LinearMass, *v, 2)),
-            Value::Power(v) => Cell::Text(format!("{} VA", format::number(*v, 0))),
+            Value::Power(v) => Cell::Text(format!("{} {}", format::number(*v, 0), format::unit_symbol("VA"))),
             Value::Number(v) => Cell::Text(format::number(*v, 1)),
             Value::Missing => Cell::Text(String::new()),
         }
@@ -143,7 +147,8 @@ impl Value {
             | Value::Weight(v)
             | Value::LinearMass(v)
             | Value::Power(v)
-            | Value::Number(v) => Some(*v),
+            | Value::Number(v)
+            | Value::Measured(_, v) => Some(*v),
             _ => None,
         }
     }
@@ -228,7 +233,9 @@ fn summable(field: ScheduleField) -> bool {
     )
 }
 
-/// Net side area of a wall: length x height minus its openings.
+/// Net side area of a wall: length x height (the area of its elevation
+/// profile, see [`cc_core::wall_profile`]) minus its openings (with a
+/// profile, those that lie inside it: the others cut nothing).
 fn wall_area(project: &Project, e: &Element, w: &cc_core::Wall, cache: &mut Memo) -> f64 {
     // Every wall's doors and windows, in element order, found in one pass.
     let hosted = cache.hosted.get_or_insert_with(|| {
@@ -240,6 +247,7 @@ fn wall_area(project: &Project, e: &Element, w: &cc_core::Wall, cache: &mut Memo
         }
         by_host
     });
+    let chains = w.profile.as_ref().filter(|_| w.bulge == 0.0).and_then(|p| Some((p.area(), p.chains()?)));
     let openings: f64 = hosted
         .get(&e.id)
         .into_iter()
@@ -247,10 +255,20 @@ fn wall_area(project: &Project, e: &Element, w: &cc_core::Wall, cache: &mut Memo
         .filter_map(|h| project.element(*h))
         // Niches do not open the wall.
         .filter(|h| !matches!(h.kind, ElementKind::Niche(_)))
-        .filter_map(|h| project.element_type(h.type_id)?.opening_size())
-        .map(|(w, h)| w * h)
+        .filter_map(|h| Some((h.as_hosted()?, project.element_type(h.type_id)?.opening_size()?)))
+        .filter(|(x, (width, height))| {
+            chains.as_ref().is_none_or(|(_, c)| {
+                c.holds(x.offset - width * 0.5, x.offset + width * 0.5, x.sill_height, x.sill_height + height)
+            })
+        })
+        .map(|(_, (w, h))| w * h)
         .sum();
-    (project.wall_length(e, w) * project.wall_height(e, w) - openings).max(0.0)
+    let gross = match &chains {
+        Some((area, _)) => *area,
+        None => project.wall_length(e, w) * project.wall_height(e, w),
+    };
+    // A slanted wall's face is longer up its slope.
+    (gross - openings).max(0.0) * w.slant_area_factor()
 }
 
 /// A section as text: its size, with the profile's letter (I, U, L), a box
@@ -349,6 +367,21 @@ fn component_extents(project: &Project, e: &Element) -> Option<(f64, f64, f64)> 
     size.is_finite().then_some((size.x, size.y, size.z))
 }
 
+/// A field's value for `e` written as a schedule cell writes it, keys
+/// translated by `label`; empty when the element has none.
+pub fn cell_text(
+    project: &Project,
+    geom: &ModelGeometry,
+    e: &Element,
+    field: ScheduleField,
+    label: &dyn Fn(&str) -> String,
+) -> String {
+    match value(project, geom, e, field).cell() {
+        Cell::Text(s) => s,
+        Cell::Key(k) => label(k),
+    }
+}
+
 fn value(project: &Project, geom: &ModelGeometry, e: &Element, field: ScheduleField) -> Value {
     value_cached(project, geom, e, field, &mut Memo::default())
 }
@@ -408,9 +441,10 @@ fn value_cached(project: &Project, geom: &ModelGeometry, e: &Element, field: Sch
                 let (base, top) = project.shaft_span(e, s);
                 Value::Length(top - base)
             }
-            (ElementKind::Door(_) | ElementKind::Window(_) | ElementKind::Niche(_), _) => {
-                ty.and_then(|t| t.opening_size()).map_or(Value::Missing, |(_, h)| Value::Length(h))
-            }
+            (
+                ElementKind::Door(_) | ElementKind::Window(_) | ElementKind::Niche(_) | ElementKind::WallOpening(_),
+                _,
+            ) => ty.and_then(|t| t.opening_size()).map_or(Value::Missing, |(_, h)| Value::Length(h)),
             (_, Some(TypeData::Railing { height, .. })) => Value::Length(*height),
             (_, Some(TypeData::CableTray { height, .. })) => Value::Size(*height),
             (ElementKind::Component(_), _) => {
@@ -419,7 +453,11 @@ fn value_cached(project: &Project, geom: &ModelGeometry, e: &Element, field: Sch
             _ => Value::Missing,
         },
         F::Width => match ty.map(|t| &t.data) {
-            _ if matches!(e.kind, ElementKind::Door(_) | ElementKind::Window(_) | ElementKind::Niche(_)) => {
+            _ if matches!(
+                e.kind,
+                ElementKind::Door(_) | ElementKind::Window(_) | ElementKind::Niche(_) | ElementKind::WallOpening(_)
+            ) =>
+            {
                 ty.and_then(|t| t.opening_size()).map_or(Value::Missing, |(w, _)| Value::Length(w))
             }
             Some(TypeData::Stair { width, .. } | TypeData::Ramp { width, .. }) => Value::Length(*width),
@@ -446,7 +484,10 @@ fn value_cached(project: &Project, geom: &ModelGeometry, e: &Element, field: Sch
             ElementKind::Wall(w) => Value::Area(wall_area(project, e, w, cache)),
             ElementKind::Room(_) => room_boundary.map_or(Value::Missing, |b| Value::Area(polygon::area(b))),
             ElementKind::Foundation(_) => geom.foundations.get(&e.id).map_or(Value::Missing, |g| Value::Area(g.area())),
-            ElementKind::Roof(r) => Value::Area(r.area()),
+            // A joined roof counts the part it keeps (within its walls and its partners').
+            ElementKind::Roof(r) => {
+                Value::Area(geom.roof_joins.get(&e.id).filter(|j| j.active()).map_or_else(|| r.area(), |j| j.area))
+            }
             ElementKind::Floor(f) => Value::Area(f.area()),
             ElementKind::Shaft(s) => Value::Area(polygon::area(&s.outline)),
             ElementKind::Pad(p) => Value::Area(polygon::area(&p.outline)),
@@ -529,15 +570,31 @@ fn value_cached(project: &Project, geom: &ModelGeometry, e: &Element, field: Sch
             .and_then(|id| project.profile(*id))
             .map_or(Value::Missing, |p| Value::Text(p.name.clone())),
         F::LinearMass => ty.map_or(Value::Missing, |t| linear_mass(project, &t.data)),
-        F::CutLength => geom.beams.get(&e.id).map_or(Value::Missing, |b| Value::Length(b.cut_length())),
+        F::CutLength => match e.kind {
+            ElementKind::Pipe(_) => geom.pipe_cut_length(e.id).map_or(Value::Missing, Value::Length),
+            _ => geom.beams.get(&e.id).map_or(Value::Missing, |b| Value::Length(b.cut_length())),
+        },
+        F::InsideDiameter => match ty.filter(|_| matches!(e.kind, ElementKind::Pipe(_))) {
+            Some(t) => t.inside_diameter(project).map_or(Value::Missing, |d| {
+                Value::Measured(format!("Ø {}", format::size(d, format::MetricSize::Mm(1))), d)
+            }),
+            None => Value::Missing,
+        },
+        F::Series | F::Size => match ty.filter(|_| matches!(e.kind, ElementKind::Pipe(_))) {
+            Some(t) => project.pipe_row(&t.data).map_or(Value::Missing, |(series, row)| {
+                Value::Text(if field == F::Series { series.name.clone() } else { row.size.clone() })
+            }),
+            None => Value::Missing,
+        },
         F::Material => ty.map_or(Value::Missing, |t| text(t.main_material())),
         F::Diameter => {
             match valve_pipe(project, e).map_or(ty, |pipe| project.element_type(pipe.type_id)).map(|t| &t.data) {
                 Some(TypeData::Rebar { diameter, .. } | TypeData::LightningConductor { diameter, .. }) => {
-                    Value::Text(format!("Ø {}", format::size(*diameter, format::MetricSize::Mm(1))))
+                    let text = format!("Ø {}", format::bar_size(*diameter));
+                    Value::Measured(text, *diameter)
                 }
                 Some(TypeData::Pipe { diameter, .. } | TypeData::Conduit { diameter, .. }) => {
-                    Value::Text(format!("Ø {}", format::size(*diameter, format::MetricSize::Mm(0))))
+                    Value::Measured(format!("Ø {}", format::size(*diameter, format::MetricSize::Mm(0))), *diameter)
                 }
                 // A pile's diameter, or a square pile's side.
                 Some(TypeData::Pile { section, .. }) => Value::Length(section.size()),
@@ -566,15 +623,11 @@ fn value_cached(project: &Project, geom: &ModelGeometry, e: &Element, field: Sch
             if labels.is_empty() { Value::Missing } else { Value::Text(labels.join(", ")) }
         }
         F::Slope => match &e.kind {
-            ElementKind::Pipe(s) if !s.is_vertical() => Value::Text(format::slope(s.slope())),
-            ElementKind::Roof(_) => geom
-                .roof_framing
-                .get(&e.id)
-                .and_then(|g| g.slopes)
-                .map_or(Value::Missing, |(lo, _)| Value::Text(format::slope(lo))),
-            ElementKind::Ramp(r) => {
-                cc_geom::ramp_geom(project, e, r).map_or(Value::Missing, |g| Value::Text(format::slope(g.check.slope)))
+            ElementKind::Pipe(s) if !s.is_vertical() => slope(s.slope()),
+            ElementKind::Roof(_) => {
+                geom.roof_framing.get(&e.id).and_then(|g| g.slopes).map_or(Value::Missing, |(lo, _)| slope(lo))
             }
+            ElementKind::Ramp(r) => cc_geom::ramp_geom(project, e, r).map_or(Value::Missing, |g| slope(g.check.slope)),
             _ => Value::Missing,
         },
         F::Power => match project.mep_data(e) {
@@ -637,11 +690,8 @@ fn value_cached(project: &Project, geom: &ModelGeometry, e: &Element, field: Sch
         F::PlateMass => geom.connections.get(&e.id).map_or(Value::Missing, |g| Value::Weight(g.plate_mass())),
         F::BoltCount => geom.connections.get(&e.id).map_or(Value::Missing, |g| Value::Count(g.bolt_count())),
         F::BoltDiameter => geom.connections.get(&e.id).map_or(Value::Missing, |g| {
-            if format::imperial() {
-                Value::Text(format!("Ø {}", format::inch_size(g.bolt_diameter)))
-            } else {
-                Value::Text(format!("Ø {} mm", format::number(g.bolt_diameter * 1000.0, 0)))
-            }
+            let text = format!("Ø {}", format::size(g.bolt_diameter, format::MetricSize::Mm(0)));
+            Value::Measured(text, g.bolt_diameter)
         }),
         F::Number => match &e.kind {
             ElementKind::Room(r) => text(&r.number),
@@ -666,10 +716,15 @@ fn value_cached(project: &Project, geom: &ModelGeometry, e: &Element, field: Sch
     }
 }
 
+/// A slope as schedules write it, filtered and sorted by its rise over run.
+fn slope(value: f64) -> Value {
+    if value.is_finite() { Value::Measured(format::slope(value), value) } else { Value::Missing }
+}
+
 /// A field's value for view filters: its text (keys reduced to their last
 /// word, e.g. `yes`, `exterior`) and, for quantities, its number in SI
 /// units (meters, square and cubic meters; yes/no as 1/0; diameters in
-/// meters). `None` when the element has no value.
+/// meters; slopes as rise over run). `None` when the element has no value.
 pub fn field_value(
     project: &Project,
     geom: &ModelGeometry,
@@ -689,18 +744,7 @@ pub fn field_value(
             Some((word, number))
         }
         Value::Text(t) => {
-            let number = match (field, project.element_type(e.type_id).map(|t| &t.data)) {
-                (
-                    ScheduleField::Diameter,
-                    Some(
-                        TypeData::Rebar { diameter, .. }
-                        | TypeData::Pipe { diameter, .. }
-                        | TypeData::Conduit { diameter, .. },
-                    ),
-                ) => Some(*diameter),
-                (ScheduleField::BoltDiameter, _) => geom.connections.get(&e.id).map(|g| g.bolt_diameter),
-                _ => t.trim().replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite()),
-            };
+            let number = t.trim().replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite());
             Some((t, number))
         }
         other => Some((text_of(&other), other.number())),
@@ -761,8 +805,19 @@ pub fn schedule_where(
         });
     }
 
-    // Sorting: each row's keys once; stable, so ties keep the default order.
-    let levels = def.all_sorting();
+    // Sorting: each row's keys once; stable, so ties keep the default order. Rows gathered with no
+    // level of sorting are those alike in every column shown but the counted and totaled ones.
+    let mut levels = def.all_sorting();
+    if def.collapse && levels.is_empty() {
+        levels = fields
+            .iter()
+            .filter(|f| {
+                let format = def.format_of(**f);
+                **f != ScheduleField::Count && !format.hidden && !format.total.unwrap_or_else(|| summable(**f))
+            })
+            .map(|f| cc_core::SortLevel::new(*f))
+            .collect();
+    }
     let mut keyed: Vec<Keyed> = rows
         .into_iter()
         .map(|(e, values)| {
@@ -845,6 +900,9 @@ pub fn schedule_where(
             })
             .collect()
     };
+    // The count of a footer or the totals row goes in the first cell, unless
+    // that column is totaled: its total is not written over (#434).
+    let count_first = !shown.first().is_some_and(|&i| totaled(i));
     // A footer: the count of its elements first, then the totals of the totaled columns.
     let footer_of = |element: cc_core::ElementId, count: usize, sums: &[f64]| {
         let mut cells: Vec<Cell> = shown
@@ -853,7 +911,7 @@ pub fn schedule_where(
                 Cell::Text(if totaled(i) { total_text(i, sums.get(i).copied().unwrap_or(0.0)) } else { String::new() })
             })
             .collect();
-        if let Some(first) = cells.first_mut() {
+        if let Some(first) = cells.first_mut().filter(|_| count_first) {
             *first = Cell::Text(count.to_string());
         }
         Row { footer: true, ..Row::new(element, cells) }
@@ -921,7 +979,7 @@ pub fn schedule_where(
                 total_text(i, items.iter().filter_map(|item| item.sums.get(i)).sum())
             })
             .collect();
-        if let Some(first) = totals.first_mut() {
+        if let Some(first) = totals.first_mut().filter(|_| count_first) {
             *first = items.iter().map(|item| item.count).sum::<usize>().to_string();
         }
         totals
@@ -1402,6 +1460,16 @@ mod tests {
         let both = Table { summary: Some(Box::new(under)), ..table };
         let csv = to_csv(&both, |h| h.to_uppercase(), |c| c.raw().to_string());
         assert!(csv.ends_with("1;\r\n\r\nCAP\r\nC\r\n2\r\n"), "{csv:?}");
+    }
+
+    #[test]
+    fn power_cells_use_the_unit_notation() {
+        let n = format::number(1500.0, 0);
+        assert_eq!(Value::Power(1500.0).cell(), Cell::Text(format!("{n} VA")));
+        format::set_russian_unit_symbols(true);
+        let russian = Value::Power(1500.0).cell();
+        format::set_russian_unit_symbols(false);
+        assert_eq!(russian, Cell::Text(format!("{n} ВА")));
     }
 
     #[test]

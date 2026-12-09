@@ -6,18 +6,20 @@ Every command runs the same way from the desktop app, `ccad run` / `ccad script`
 
 ## Contents
 
-- **Project and files**: [`project_new`](#project_new), [`project_open`](#project_open), [`project_save`](#project_save), [`project_info`](#project_info), [`project_info_set`](#project_info_set), [`site_get`](#site_get), [`site_set`](#site_set), [`site_context_import`](#site_context_import), [`undo`](#undo), [`redo`](#redo), [`units_get`](#units_get), [`units_set`](#units_set), [`language_set`](#language_set), [`ifc_import`](#ifc_import), [`skp_import`](#skp_import), [`skp_component_load`](#skp_component_load), [`obj_import`](#obj_import), [`gltf_import`](#gltf_import), [`ifc_export`](#ifc_export), [`sheet_export`](#sheet_export), [`view_export`](#view_export), [`view_render`](#view_render), [`schedule_export_csv`](#schedule_export_csv), [`component_load`](#component_load), [`component_library_list`](#component_library_list), [`component_save`](#component_save), [`cad_import`](#cad_import), [`image_import`](#image_import), [`cad_layers`](#cad_layers), [`cad_layers_set`](#cad_layers_set), [`cad_explode`](#cad_explode)
+- **Project and files**: [`project_new`](#project_new), [`project_open`](#project_open), [`project_save`](#project_save), [`project_info`](#project_info), [`project_info_set`](#project_info_set), [`site_get`](#site_get), [`site_set`](#site_set), [`site_context_import`](#site_context_import), [`undo`](#undo), [`redo`](#redo), [`units_get`](#units_get), [`units_set`](#units_set), [`language_set`](#language_set), [`ifc_import`](#ifc_import), [`skp_import`](#skp_import), [`skp_component_load`](#skp_component_load), [`obj_import`](#obj_import), [`gltf_import`](#gltf_import), [`gltf_component_load`](#gltf_component_load), [`ifc_export`](#ifc_export), [`gltf_export`](#gltf_export), [`sheet_export`](#sheet_export), [`view_export`](#view_export), [`view_render`](#view_render), [`schedule_export_csv`](#schedule_export_csv), [`component_load`](#component_load), [`component_library_list`](#component_library_list), [`component_save`](#component_save), [`cad_import`](#cad_import), [`image_import`](#image_import), [`cad_layers`](#cad_layers), [`cad_layers_set`](#cad_layers_set), [`cad_explode`](#cad_explode)
 - **Queries**: [`categories_list`](#categories_list), [`levels_list`](#levels_list), [`types_list`](#types_list), [`type_get`](#type_get), [`elements_list`](#elements_list), [`element_get`](#element_get), [`groups_list`](#groups_list), [`measure`](#measure), [`views_list`](#views_list), [`view_get`](#view_get), [`materials_list`](#materials_list), [`material_get`](#material_get), [`schedule_table`](#schedule_table)
-- **Creating elements**: [`wall_create`](#wall_create), [`curtain_type_create`](#curtain_type_create), [`curtain_get`](#curtain_get), [`curtain_grid_set`](#curtain_grid_set), [`curtain_panel_set`](#curtain_panel_set), [`door_create`](#door_create), [`door_type_create`](#door_type_create), [`window_create`](#window_create), [`niche_type_create`](#niche_type_create), [`niche_create`](#niche_create), [`floor_create`](#floor_create), [`floor_opening_add`](#floor_opening_add), [`floor_opening_remove`](#floor_opening_remove), [`ceiling_create`](#ceiling_create), [`roof_create`](#roof_create), [`roof_edge_set`](#roof_edge_set), [`roof_opening_remove`](#roof_opening_remove), [`room_create`](#room_create), [`grid_create`](#grid_create), [`column_create`](#column_create), [`beam_create`](#beam_create), [`columns_at_grids`](#columns_at_grids), [`beams_on_grids`](#beams_on_grids), [`beams_between_columns`](#beams_between_columns), [`grid_frame_create`](#grid_frame_create), [`slab_join_supports`](#slab_join_supports), [`structure_number`](#structure_number), [`brace_create`](#brace_create), [`braces_between_columns`](#braces_between_columns), [`truss_create`](#truss_create), [`bracing_create`](#bracing_create), [`rebar_create`](#rebar_create), [`rebar_typical`](#rebar_typical), [`rebar_copy`](#rebar_copy), [`wall_rebar_create`](#wall_rebar_create), [`slab_rebar_create`](#slab_rebar_create), [`strip_rebar_create`](#strip_rebar_create), [`bar_marks_list`](#bar_marks_list), [`bar_marks_update`](#bar_marks_update), [`bar_marks_renumber`](#bar_marks_renumber), [`bar_marking_set`](#bar_marking_set), [`bar_length_check`](#bar_length_check), [`bending_schedule_create`](#bending_schedule_create), [`bar_tag_create`](#bar_tag_create), [`connections_create`](#connections_create), [`analytical_model`](#analytical_model), [`analytical_export`](#analytical_export), [`footing_create`](#footing_create), [`strip_footing_create`](#strip_footing_create), [`foundation_slab_create`](#foundation_slab_create), [`footings_under_columns`](#footings_under_columns), [`strip_footings_under_walls`](#strip_footings_under_walls), [`pile_type_create`](#pile_type_create), [`pile_create`](#pile_create), [`pile_cap_type_create`](#pile_cap_type_create), [`pile_cap_create`](#pile_cap_create), [`pile_caps_under_columns`](#pile_caps_under_columns), [`tie_beams_create`](#tie_beams_create), [`stair_create`](#stair_create), [`stair_check`](#stair_check), [`stair_railings_add`](#stair_railings_add), [`railing_host_set`](#railing_host_set), [`ramp_create`](#ramp_create), [`ramp_check`](#ramp_check), [`roof_check`](#roof_check), [`mass_create`](#mass_create), [`sketch_get`](#sketch_get), [`sketch_set`](#sketch_set), [`mass_floors_set`](#mass_floors_set), [`mass_floors`](#mass_floors), [`mass_type_create`](#mass_type_create), [`sweep_create`](#sweep_create), [`sweep_type_create`](#sweep_type_create), [`sweep_profile_set`](#sweep_profile_set), [`shaft_create`](#shaft_create), [`shaft_type_create`](#shaft_type_create), [`topography_create`](#topography_create), [`topography_points_set`](#topography_points_set), [`topography_type_create`](#topography_type_create), [`pad_create`](#pad_create), [`pad_type_create`](#pad_type_create), [`mass_face_move`](#mass_face_move), [`mass_walls_create`](#mass_walls_create), [`mass_slabs_create`](#mass_slabs_create), [`mass_roof_create`](#mass_roof_create), [`ramp_type_create`](#ramp_type_create), [`railing_create`](#railing_create), [`component_place`](#component_place)
-- **Building services**: [`pipe_create`](#pipe_create), [`conduit_create`](#conduit_create), [`cable_tray_create`](#cable_tray_create), [`cable_tray_type_create`](#cable_tray_type_create), [`valve_place`](#valve_place), [`valve_type_create`](#valve_type_create), [`device_type_create`](#device_type_create), [`lps_conductor_create`](#lps_conductor_create), [`lps_conductor_type_create`](#lps_conductor_type_create), [`earth_ring_create`](#earth_ring_create), [`air_terminal_place`](#air_terminal_place), [`earth_electrode_place`](#earth_electrode_place), [`lps_check`](#lps_check), [`rack_place`](#rack_place), [`data_outlet_place`](#data_outlet_place), [`cabling_list`](#cabling_list), [`systems_list`](#systems_list), [`system_create`](#system_create), [`system_set`](#system_set), [`system_delete`](#system_delete), [`system_assign`](#system_assign), [`circuit_loads`](#circuit_loads), [`mep_fittings`](#mep_fittings), [`mep_connect`](#mep_connect), [`mep_sizing`](#mep_sizing), [`mep_size_apply`](#mep_size_apply)
-- **Modifying elements**: [`elements_delete`](#elements_delete), [`elements_move`](#elements_move), [`elements_copy`](#elements_copy), [`elements_rotate`](#elements_rotate), [`elements_mirror`](#elements_mirror), [`elements_pin`](#elements_pin), [`element_flip`](#element_flip), [`elements_turn`](#elements_turn), [`elements_export`](#elements_export), [`elements_paste`](#elements_paste), [`wall_join`](#wall_join), [`wall_attach`](#wall_attach), [`geometry_join`](#geometry_join), [`geometry_unjoin`](#geometry_unjoin), [`group_create`](#group_create), [`group_ungroup`](#group_ungroup), [`trim_corner`](#trim_corner), [`trim_extend`](#trim_extend), [`element_split`](#element_split), [`element_offset`](#element_offset), [`element_align`](#element_align), [`element_move_end`](#element_move_end), [`grids_align_ends`](#grids_align_ends), [`element_set`](#element_set), [`elements_set`](#elements_set), [`elements_set_type`](#elements_set_type)
-- **Dimensions and text**: [`dimension_create`](#dimension_create), [`tag_move`](#tag_move), [`dimension_chain_create`](#dimension_chain_create), [`dimension_ordinate_create`](#dimension_ordinate_create), [`dimension_set_value`](#dimension_set_value), [`text_create`](#text_create), [`detail_line_create`](#detail_line_create), [`detail_component_create`](#detail_component_create), [`detail_component_place`](#detail_component_place), [`browser_schemes_list`](#browser_schemes_list), [`browser_scheme_create`](#browser_scheme_create), [`browser_scheme_set`](#browser_scheme_set), [`browser_scheme_delete`](#browser_scheme_delete), [`browser_scheme_use`](#browser_scheme_use), [`browser_tree`](#browser_tree), [`line_styles_list`](#line_styles_list), [`line_style_create`](#line_style_create), [`line_style_set`](#line_style_set), [`line_style_delete`](#line_style_delete), [`filled_region_create`](#filled_region_create), [`masking_region_create`](#masking_region_create), [`filled_region_type_create`](#filled_region_type_create), [`level_mark_create`](#level_mark_create), [`level_mark_type_create`](#level_mark_type_create), [`text_add_leader`](#text_add_leader), [`text_remove_leader`](#text_remove_leader)
-- **Types, components, materials**: [`type_set`](#type_set), [`type_duplicate`](#type_duplicate), [`type_delete`](#type_delete), [`component_create`](#component_create), [`component_get`](#component_get), [`component_param_add`](#component_param_add), [`component_param_set`](#component_param_set), [`component_param_delete`](#component_param_delete), [`component_ref_plane_add`](#component_ref_plane_add), [`component_ref_plane_set`](#component_ref_plane_set), [`component_ref_plane_delete`](#component_ref_plane_delete), [`component_ref_line_add`](#component_ref_line_add), [`component_ref_line_delete`](#component_ref_line_delete), [`component_dimension_add`](#component_dimension_add), [`component_dimension_set`](#component_dimension_set), [`component_dimension_delete`](#component_dimension_delete), [`component_equal_add`](#component_equal_add), [`component_equal_delete`](#component_equal_delete), [`component_piece_add`](#component_piece_add), [`component_piece_set`](#component_piece_set), [`component_piece_delete`](#component_piece_delete), [`component_connector_add`](#component_connector_add), [`component_connector_set`](#component_connector_set), [`component_connector_delete`](#component_connector_delete), [`component_script_set`](#component_script_set), [`component_params_get`](#component_params_get), [`component_params_set`](#component_params_set), [`component_hotspot_move`](#component_hotspot_move), [`material_create`](#material_create), [`material_duplicate`](#material_duplicate), [`material_rename`](#material_rename), [`material_set`](#material_set), [`material_delete`](#material_delete), [`material_texture_set`](#material_texture_set), [`material_texture_clear`](#material_texture_clear), [`fill_patterns_list`](#fill_patterns_list), [`fill_pattern_get`](#fill_pattern_get), [`fill_pattern_create`](#fill_pattern_create), [`fill_pattern_set`](#fill_pattern_set), [`fill_pattern_duplicate`](#fill_pattern_duplicate), [`fill_pattern_delete`](#fill_pattern_delete), [`fill_pattern_import`](#fill_pattern_import), [`fill_pattern_export`](#fill_pattern_export), [`profiles_list`](#profiles_list), [`profile_get`](#profile_get), [`profile_create`](#profile_create), [`profile_set`](#profile_set), [`profile_duplicate`](#profile_duplicate), [`profile_delete`](#profile_delete), [`profile_catalog`](#profile_catalog), [`profile_import`](#profile_import), [`profile_type_create`](#profile_type_create), [`structural_type_for`](#structural_type_for), [`steel_building_create`](#steel_building_create), [`wall_framing_create`](#wall_framing_create), [`paint`](#paint), [`paint_remove`](#paint_remove), [`paints_list`](#paints_list)
-- **Levels and views**: [`level_create`](#level_create), [`level_set`](#level_set), [`level_delete`](#level_delete), [`view_create`](#view_create), [`view_set`](#view_set), [`schedule_get`](#schedule_get), [`schedule_set`](#schedule_set), [`view_duplicate`](#view_duplicate), [`view_delete`](#view_delete), [`callout_create`](#callout_create), [`callout_remove`](#callout_remove), [`callouts_list`](#callouts_list), [`sun_position`](#sun_position), [`sun_frames`](#sun_frames), [`sun_presets_list`](#sun_presets_list), [`sun_preset_save`](#sun_preset_save), [`sun_preset_rename`](#sun_preset_rename), [`sun_preset_delete`](#sun_preset_delete), [`sheet_place_view`](#sheet_place_view), [`sheet_remove_viewport`](#sheet_remove_viewport), [`sheet_set`](#sheet_set), [`sheet_fields`](#sheet_fields), [`title_block_create`](#title_block_create), [`component_sheet_piece_add`](#component_sheet_piece_add), [`component_sheet_piece_set`](#component_sheet_piece_set), [`component_sheet_piece_delete`](#component_sheet_piece_delete)
+- **Creating elements**: [`wall_create`](#wall_create), [`walls_create`](#walls_create), [`wall_fillet`](#wall_fillet), [`curtain_type_create`](#curtain_type_create), [`curtain_get`](#curtain_get), [`curtain_grid_set`](#curtain_grid_set), [`curtain_panel_set`](#curtain_panel_set), [`door_create`](#door_create), [`door_type_create`](#door_type_create), [`window_create`](#window_create), [`niche_type_create`](#niche_type_create), [`niche_create`](#niche_create), [`wall_opening_type_create`](#wall_opening_type_create), [`wall_opening_create`](#wall_opening_create), [`wall_opening_set`](#wall_opening_set), [`floor_create`](#floor_create), [`floor_opening_add`](#floor_opening_add), [`floor_opening_remove`](#floor_opening_remove), [`ceiling_create`](#ceiling_create), [`roof_create`](#roof_create), [`roof_edge_set`](#roof_edge_set), [`roof_join`](#roof_join), [`roof_unjoin`](#roof_unjoin), [`roof_opening_remove`](#roof_opening_remove), [`room_create`](#room_create), [`grid_create`](#grid_create), [`column_create`](#column_create), [`beam_create`](#beam_create), [`columns_at_grids`](#columns_at_grids), [`beams_on_grids`](#beams_on_grids), [`beams_between_columns`](#beams_between_columns), [`grid_frame_create`](#grid_frame_create), [`slab_join_supports`](#slab_join_supports), [`structure_number`](#structure_number), [`brace_create`](#brace_create), [`braces_between_columns`](#braces_between_columns), [`truss_create`](#truss_create), [`bracing_create`](#bracing_create), [`rebar_create`](#rebar_create), [`rebar_typical`](#rebar_typical), [`rebar_copy`](#rebar_copy), [`wall_rebar_create`](#wall_rebar_create), [`slab_rebar_create`](#slab_rebar_create), [`strip_rebar_create`](#strip_rebar_create), [`pile_cap_rebar_create`](#pile_cap_rebar_create), [`pile_rebar_create`](#pile_rebar_create), [`bar_marks_list`](#bar_marks_list), [`bar_marks_update`](#bar_marks_update), [`bar_marks_renumber`](#bar_marks_renumber), [`bar_marking_set`](#bar_marking_set), [`bar_length_check`](#bar_length_check), [`bending_schedule_create`](#bending_schedule_create), [`bar_tag_create`](#bar_tag_create), [`connections_create`](#connections_create), [`analytical_model`](#analytical_model), [`analytical_export`](#analytical_export), [`footing_create`](#footing_create), [`strip_footing_create`](#strip_footing_create), [`foundation_slab_create`](#foundation_slab_create), [`footings_under_columns`](#footings_under_columns), [`strip_footings_under_walls`](#strip_footings_under_walls), [`pile_type_create`](#pile_type_create), [`pile_create`](#pile_create), [`pile_cap_type_create`](#pile_cap_type_create), [`pile_cap_create`](#pile_cap_create), [`pile_caps_under_columns`](#pile_caps_under_columns), [`tie_beams_create`](#tie_beams_create), [`stair_create`](#stair_create), [`stair_check`](#stair_check), [`stair_railings_add`](#stair_railings_add), [`railing_host_set`](#railing_host_set), [`ramp_create`](#ramp_create), [`ramp_check`](#ramp_check), [`roof_check`](#roof_check), [`mass_create`](#mass_create), [`sketch_get`](#sketch_get), [`sketch_set`](#sketch_set), [`mass_floors_set`](#mass_floors_set), [`mass_floors`](#mass_floors), [`mass_type_create`](#mass_type_create), [`sweep_create`](#sweep_create), [`sweep_type_create`](#sweep_type_create), [`sweep_profile_set`](#sweep_profile_set), [`shaft_create`](#shaft_create), [`interior_elevations_create`](#interior_elevations_create), [`interior_elevation_faces_set`](#interior_elevation_faces_set), [`interior_elevation_mode_set`](#interior_elevation_mode_set), [`shaft_type_create`](#shaft_type_create), [`topography_create`](#topography_create), [`topography_points_set`](#topography_points_set), [`topography_type_create`](#topography_type_create), [`pad_create`](#pad_create), [`pad_type_create`](#pad_type_create), [`mass_face_move`](#mass_face_move), [`mass_walls_create`](#mass_walls_create), [`mass_slabs_create`](#mass_slabs_create), [`mass_roof_create`](#mass_roof_create), [`ramp_type_create`](#ramp_type_create), [`railing_create`](#railing_create), [`component_place`](#component_place)
+- **Building services**: [`pipe_create`](#pipe_create), [`conduit_create`](#conduit_create), [`cable_tray_create`](#cable_tray_create), [`cable_tray_type_create`](#cable_tray_type_create), [`valve_place`](#valve_place), [`valve_type_create`](#valve_type_create), [`device_type_create`](#device_type_create), [`lps_conductor_create`](#lps_conductor_create), [`lps_conductor_type_create`](#lps_conductor_type_create), [`earth_ring_create`](#earth_ring_create), [`air_terminal_place`](#air_terminal_place), [`earth_electrode_place`](#earth_electrode_place), [`lps_check`](#lps_check), [`rack_place`](#rack_place), [`data_outlet_place`](#data_outlet_place), [`cabling_list`](#cabling_list), [`systems_list`](#systems_list), [`system_create`](#system_create), [`system_set`](#system_set), [`system_delete`](#system_delete), [`system_assign`](#system_assign), [`circuit_loads`](#circuit_loads), [`mep_fittings`](#mep_fittings), [`mep_connect`](#mep_connect), [`mep_sizing`](#mep_sizing), [`mep_size_apply`](#mep_size_apply), [`pipe_catalog`](#pipe_catalog), [`pipe_series_list`](#pipe_series_list), [`pipe_series_get`](#pipe_series_get), [`pipe_series_import`](#pipe_series_import), [`pipe_series_export`](#pipe_series_export), [`pipe_series_delete`](#pipe_series_delete), [`pipe_type_create`](#pipe_type_create)
+- **Modifying elements**: [`elements_delete`](#elements_delete), [`elements_move`](#elements_move), [`elements_copy`](#elements_copy), [`elements_rotate`](#elements_rotate), [`elements_mirror`](#elements_mirror), [`elements_pin`](#elements_pin), [`element_flip`](#element_flip), [`wall_flip`](#wall_flip), [`elements_turn`](#elements_turn), [`elements_export`](#elements_export), [`elements_paste`](#elements_paste), [`wall_join`](#wall_join), [`wall_attach`](#wall_attach), [`wall_profile_set`](#wall_profile_set), [`wall_profile_slope`](#wall_profile_slope), [`wall_profile_remove`](#wall_profile_remove), [`geometry_join`](#geometry_join), [`geometry_unjoin`](#geometry_unjoin), [`group_create`](#group_create), [`group_ungroup`](#group_ungroup), [`group_rename`](#group_rename), [`group_add`](#group_add), [`group_remove`](#group_remove), [`group_delete`](#group_delete), [`group_place`](#group_place), [`trim_corner`](#trim_corner), [`trim_extend`](#trim_extend), [`element_split`](#element_split), [`element_offset`](#element_offset), [`element_align`](#element_align), [`element_move_end`](#element_move_end), [`grids_align_ends`](#grids_align_ends), [`element_set`](#element_set), [`elements_set`](#elements_set), [`elements_set_type`](#elements_set_type)
+- **Dimensions and text**: [`dimension_create`](#dimension_create), [`tag_move`](#tag_move), [`tag_type_create`](#tag_type_create), [`tag_set`](#tag_set), [`tag_get`](#tag_get), [`fitting_tag_set`](#fitting_tag_set), [`fitting_tags`](#fitting_tags), [`view_mark_type_create`](#view_mark_type_create), [`mark_move`](#mark_move), [`dimension_chain_create`](#dimension_chain_create), [`dimension_ordinate_create`](#dimension_ordinate_create), [`dimension_set_value`](#dimension_set_value), [`dimension_lock`](#dimension_lock), [`text_create`](#text_create), [`detail_line_create`](#detail_line_create), [`detail_line_fillet`](#detail_line_fillet), [`detail_component_create`](#detail_component_create), [`detail_component_place`](#detail_component_place), [`browser_schemes_list`](#browser_schemes_list), [`browser_scheme_create`](#browser_scheme_create), [`browser_scheme_set`](#browser_scheme_set), [`browser_scheme_delete`](#browser_scheme_delete), [`browser_scheme_use`](#browser_scheme_use), [`browser_tree`](#browser_tree), [`line_styles_list`](#line_styles_list), [`line_style_create`](#line_style_create), [`line_style_set`](#line_style_set), [`line_style_delete`](#line_style_delete), [`filled_region_create`](#filled_region_create), [`masking_region_create`](#masking_region_create), [`filled_region_type_create`](#filled_region_type_create), [`level_mark_create`](#level_mark_create), [`level_mark_type_create`](#level_mark_type_create), [`text_add_leader`](#text_add_leader), [`text_remove_leader`](#text_remove_leader)
+- **Types, components, materials**: [`type_set`](#type_set), [`type_duplicate`](#type_duplicate), [`type_delete`](#type_delete), [`component_create`](#component_create), [`component_get`](#component_get), [`component_param_add`](#component_param_add), [`component_param_set`](#component_param_set), [`component_param_delete`](#component_param_delete), [`component_ref_plane_add`](#component_ref_plane_add), [`component_ref_plane_set`](#component_ref_plane_set), [`component_ref_plane_delete`](#component_ref_plane_delete), [`component_ref_line_add`](#component_ref_line_add), [`component_ref_line_delete`](#component_ref_line_delete), [`component_dimension_add`](#component_dimension_add), [`component_dimension_set`](#component_dimension_set), [`component_dimension_delete`](#component_dimension_delete), [`component_equal_add`](#component_equal_add), [`component_equal_delete`](#component_equal_delete), [`component_piece_add`](#component_piece_add), [`component_piece_set`](#component_piece_set), [`component_piece_delete`](#component_piece_delete), [`component_connector_add`](#component_connector_add), [`component_connector_set`](#component_connector_set), [`component_connector_delete`](#component_connector_delete), [`component_script_set`](#component_script_set), [`component_params_get`](#component_params_get), [`component_params_set`](#component_params_set), [`component_hotspot_move`](#component_hotspot_move), [`material_create`](#material_create), [`material_duplicate`](#material_duplicate), [`material_rename`](#material_rename), [`material_set`](#material_set), [`material_delete`](#material_delete), [`material_texture_set`](#material_texture_set), [`material_texture_clear`](#material_texture_clear), [`material_catalog`](#material_catalog), [`material_library_import`](#material_library_import), [`material_library_export`](#material_library_export), [`fill_patterns_list`](#fill_patterns_list), [`fill_pattern_get`](#fill_pattern_get), [`fill_pattern_create`](#fill_pattern_create), [`fill_pattern_set`](#fill_pattern_set), [`fill_pattern_duplicate`](#fill_pattern_duplicate), [`fill_pattern_delete`](#fill_pattern_delete), [`fill_pattern_import`](#fill_pattern_import), [`fill_pattern_export`](#fill_pattern_export), [`profiles_list`](#profiles_list), [`profile_get`](#profile_get), [`profile_create`](#profile_create), [`profile_set`](#profile_set), [`profile_duplicate`](#profile_duplicate), [`profile_delete`](#profile_delete), [`profile_catalog`](#profile_catalog), [`profile_import`](#profile_import), [`profile_type_create`](#profile_type_create), [`structural_type_for`](#structural_type_for), [`steel_building_create`](#steel_building_create), [`wall_framing_create`](#wall_framing_create), [`paint`](#paint), [`paint_remove`](#paint_remove), [`paints_list`](#paints_list)
+- **Levels and views**: [`level_create`](#level_create), [`level_set`](#level_set), [`level_delete`](#level_delete), [`level_head_set`](#level_head_set), [`view_create`](#view_create), [`view_set`](#view_set), [`schedule_get`](#schedule_get), [`schedule_set`](#schedule_set), [`view_duplicate`](#view_duplicate), [`view_delete`](#view_delete), [`callout_create`](#callout_create), [`callout_remove`](#callout_remove), [`callouts_list`](#callouts_list), [`sun_position`](#sun_position), [`sun_frames`](#sun_frames), [`sun_presets_list`](#sun_presets_list), [`sun_preset_save`](#sun_preset_save), [`sun_preset_rename`](#sun_preset_rename), [`sun_preset_delete`](#sun_preset_delete), [`sheet_place_view`](#sheet_place_view), [`sheet_remove_viewport`](#sheet_remove_viewport), [`sheet_set`](#sheet_set), [`sheet_fields`](#sheet_fields), [`title_block_create`](#title_block_create), [`component_sheet_piece_add`](#component_sheet_piece_add), [`component_sheet_piece_set`](#component_sheet_piece_set), [`component_sheet_piece_delete`](#component_sheet_piece_delete)
 - **View graphics**: [`view_graphics_get`](#view_graphics_get), [`view_graphics_set`](#view_graphics_set), [`element_override_set`](#element_override_set), [`element_hide_in_view`](#element_hide_in_view), [`filters_list`](#filters_list), [`filter_create`](#filter_create), [`filter_set`](#filter_set), [`filter_delete`](#filter_delete), [`filter_elements`](#filter_elements), [`view_filter_add`](#view_filter_add), [`view_filter_set`](#view_filter_set), [`view_filter_remove`](#view_filter_remove), [`view_filter_move`](#view_filter_move), [`templates_list`](#templates_list), [`template_create`](#template_create), [`template_set`](#template_set), [`template_delete`](#template_delete), [`view_template_apply`](#view_template_apply), [`view_template_assign`](#view_template_assign), [`view_temporary`](#view_temporary), [`view_temporary_apply`](#view_temporary_apply)
 - **Phases**: [`phases_list`](#phases_list), [`phase_create`](#phase_create), [`phase_set`](#phase_set), [`phase_delete`](#phase_delete), [`elements_phase_set`](#elements_phase_set), [`elements_demolish`](#elements_demolish), [`phase_creation_set`](#phase_creation_set), [`phase_filters_list`](#phase_filters_list), [`phase_filter_create`](#phase_filter_create), [`phase_filter_set`](#phase_filter_set), [`phase_filter_delete`](#phase_filter_delete), [`phase_graphics_get`](#phase_graphics_get), [`phase_graphics_set`](#phase_graphics_set)
 - **Design options**: [`options_list`](#options_list), [`option_set_create`](#option_set_create), [`option_set_rename`](#option_set_rename), [`option_set_delete`](#option_set_delete), [`option_create`](#option_create), [`option_set`](#option_set), [`option_delete`](#option_delete), [`option_accept_primary`](#option_accept_primary), [`elements_option_set`](#elements_option_set), [`view_options_set`](#view_options_set), [`option_active_set`](#option_active_set)
 - **Visual programming**: [`graph_run`](#graph_run), [`graph_check`](#graph_check), [`graph_nodes`](#graph_nodes), [`graph_elements`](#graph_elements), [`graph_release`](#graph_release)
+- **Macros**: [`macro_check`](#macro_check), [`macro_format`](#macro_format)
+- **Plugin data**: [`plugin_data_get`](#plugin_data_get), [`plugin_data_set`](#plugin_data_set), [`plugin_data_list`](#plugin_data_list)
 
 ## Project and files
 
@@ -130,11 +132,11 @@ No parameters.
 
 ### `language_set`
 
-*edit* — Language of default names, messages and sheet labels (`en`, `pt-BR`, `es`, `fr`, `de`, `it`, `lo`, `pl`, `uk-UA`, `zh-TW`, `zh-CN` or `ja`).
+*edit* — Language of default names, messages and sheet labels (`en`, `pt-BR`, `es`, `fr`, `de`, `it`, `lo`, `pl`, `uk-UA`, `ru`, `zh-TW`, `zh-CN` or `ja`).
 
 | Parameter | Type | | Description |
 |---|---|---|---|
-| `language` | string | required | Language code: `en`, `pt-BR`, `es`, `fr`, `de`, `it`, `lo`, `pl`, `uk-UA`, `zh-TW`, `zh-CN` or `ja`. |
+| `language` | string | required | Language code: `en`, `pt-BR`, `es`, `fr`, `de`, `it`, `lo`, `pl`, `uk-UA`, `ru`, `zh-TW`, `zh-CN` or `ja`. |
 
 ### `ifc_import`
 
@@ -179,7 +181,7 @@ No parameters.
 
 ### `gltf_import`
 
-*edit* — Import a glTF 2.0 model (.glb, or .gltf with its buffers embedded or in files next to it) into the project. Each node of the scene's root, with everything below it, becomes a component element on `level`, of a component type holding its triangles as fixed mesh pieces, one per material, inserted at the center of its footprint and the bottom of its extent. glTF is in meters with Y up. Materials take their base color times its texture's average, the texture itself (repeating as the texture coordinates say) and, when blended, their opacity; missing materials are added by name. Lines and points are ignored, and compressed meshes (Draco, meshopt) are refused.
+*edit* — Import a glTF 2.0 model (.glb, or .gltf with its buffers embedded or in files next to it) into the project. Each node of the scene's root, with everything below it, becomes a component element on `level`, of a component type holding its triangles as fixed mesh pieces, one per material, inserted at the center of its footprint and the bottom of its extent. glTF is in meters with Y up. Materials take their base color times its texture's average, the texture itself (repeating as the texture coordinates say) and, when blended, their opacity; missing materials are added by name. Lines and points are ignored; meshes compressed with Draco (KHR_draco_mesh_compression) are decoded, those compressed with meshopt refused.
 
 | Parameter | Type | | Description |
 |---|---|---|---|
@@ -189,6 +191,18 @@ No parameters.
 | `position` | [x, y] | optional | Where the file's origin goes, in plan (default [0, 0]). |
 | `rotation` | number | optional | Rotation of the whole model in plan, degrees counter-clockwise (default 0). |
 
+### `gltf_component_load`
+
+*edit* — Load a glTF 2.0 model (.glb or .gltf, including Draco-compressed meshes) as one reusable component type, ready to place like any component: its faces become fixed mesh pieces (one per material) with the file's origin as the insertion point. Optional `kind`, `ifc_class` and `properties` tag the component for BIM classification, Properties and IFC4 export.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `path` | string | required | Path of the .glb or .gltf file. |
+| `ifc_class` | string | optional | Optional IFC entity class (e.g. `IFCFURNITURE`, `IFCLIGHTFIXTURE`, `IFCSANITARYTERMINAL`). |
+| `kind` | string | optional | Component kind: `furniture`, `casework`, `plumbing`, `lighting`, `electrical`, or `generic` (default). |
+| `name` | string | optional | Component type name (default: the file stem). |
+| `properties` | object | optional | Optional property sets (`{ "<PsetName>": { "<PropName>": <value> } }`) attached to the component type. |
+
 ### `ifc_export`
 
 *file* — Export the project as IFC4.
@@ -196,6 +210,16 @@ No parameters.
 | Parameter | Type | | Description |
 |---|---|---|---|
 | `path` | string | required | Path of the .ifc file to write. |
+
+### `gltf_export`
+
+*file* — Export what a 3D view shows as a binary glTF 2.0 file (.glb), for visualization programs such as real-time renderers: one node per level, under it one node per element named `<type> [<id>]` (its id, unique id, category, type, mark and level in `extras`), one mesh primitive per material, materials named after the project's with their color, finish, transparency and texture, and texture coordinates on every face (in meters where the material has no texture). Exporting again gives the same names, so a program that reimports the file can keep the materials it replaced. The view's phase, design options, detail level and hidden elements apply; conceptual masses are left out. In meters, Y up. With `draco`, meshes are compressed with Draco (KHR_draco_mesh_compression). Returns the path, the elements, materials and textures written, the triangles and the file size in bytes.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `path` | string | required | Path of the .glb file to write. |
+| `draco` | boolean | optional | Compress the meshes with Draco (KHR_draco_mesh_compression): a much smaller file, positions kept to 1/65536 of each element's size (about 1.5 mm over 100 m); the program reading it must support the extension. |
+| `view` | id or name | optional | 3D view id or name (default: the first 3D view). |
 
 ### `sheet_export`
 
@@ -209,7 +233,7 @@ No parameters.
 
 ### `view_export`
 
-*file* — Export any view with a drawing (plan, elevation, section, 3D view as a hidden-line axonometric, legend, drafting view, diagram or sheet) as a PNG image, as vector SVG or PDF, or as DXF for other CAD programs (by `format`, else by the file extension). The view is drawn at its scale as printed, without temporary hiding, on a page that fits it; sheets keep their paper size. A DXF holds the view at full size in millimeters (a sheet in paper millimeters), each element on the layer of its category (detail lines, and regions with a boundary, on the layer named after their line style; region fills as `SOLID` triangles, their patterns as lines), colors as the nearest color index and line patterns as line types.
+*file* — Export any view with a drawing (plan, elevation, section, 3D view as a hidden-line axonometric, legend, drafting view, diagram or sheet) as a PNG image, as vector SVG or PDF, or as DXF for other CAD programs (by `format`, else by the file extension). The view is drawn at its scale as printed, without temporary hiding, on a page that fits it; sheets keep their paper size. A DXF holds the view at full size in millimeters (a sheet in paper millimeters), each element on the layer of its category (detail lines, and regions with a boundary, on the layer named after their line style; region fills as `SOLID` triangles, their patterns as lines), colors as the nearest color index and line patterns as line types. Elevations, sections and 3D views are written as their visible linework by default (see `hidden_lines`); the result then says `hidden_lines`.
 
 | Parameter | Type | | Description |
 |---|---|---|---|
@@ -217,6 +241,7 @@ No parameters.
 | `view` | id or name | required | View id or name. |
 | `dpi` | number | optional | Resolution of a PNG, in dots per inch (default 150). |
 | `format` | string | optional | `png`, `svg`, `pdf` or `dxf`. |
+| `hidden_lines` | boolean | optional | For DXF: remove the lines hidden behind opaque surfaces, leave out the surface fills and join the lines into polylines (default on for elevations, sections and 3D views, off for other views; sheets are always written as drawn). `false` writes the drawing's primitives as displayed. A view too large to clean is written as drawn, with `"hidden_lines": false` and a `warning` in the result. Other formats ignore it. |
 
 ### `view_render`
 
@@ -373,7 +398,7 @@ No parameters.
 
 ### `groups_list`
 
-*query* — The project's groups with their members.
+*query* — The project's groups, by name: id, name, members, the group each was placed from (`source`, or null) and its base point (`base`, the low corner of its members' plan extents, where `group_place` puts `position`).
 
 No parameters.
 
@@ -398,7 +423,7 @@ No parameters.
 
 ### `view_get`
 
-*query* — A view with all its parameters (`params`, editable with `view_set`), its `scale` denominator and `scale_text`, the scale as the project writes it (`1:50`, or `1/4" = 1'-0"` in imperial projects), and its `sun`: null, or the settings `view_set` takes plus `derived` (azimuth and altitude, `above_horizon`, the current frame's `date` and `time`, `sunrise` and `sunset`, the number of `frames` and `site_known`).
+*query* — A view with all its parameters (`params`, editable with `view_set`), its `scale` denominator and `scale_text`, the scale as the project writes it (`1:50`, or `1/4" = 1'-0"` in imperial projects), and its `sun`: null, or the settings `view_set` takes plus `derived` (azimuth and altitude, `above_horizon`, the current frame's `date` and `time`, `sunrise` and `sunset`, the number of `frames`, `site_known` and whether it is the `conventional` sun), and its `shading` (`ambient` and `shadow`, null for views that take no sun).
 
 | Parameter | Type | | Description |
 |---|---|---|---|
@@ -430,7 +455,7 @@ No parameters.
 
 ### `wall_create`
 
-*edit* — Create a wall from `start` to `end` on a level: straight, or an arc through `mid` (or with a `bulge` or a `radius`). Its top is `height` above its base, or attached to `top_level` (plus `top_offset`).
+*edit* — Create a wall from `start` to `end` on a level: straight, or an arc through `mid` (or with a `bulge` or a `radius`); or a spline wall, a smooth free-form curve from `start` `through` points to `end`, or by its `control` points. Its top is `height` above its base, or attached to `top_level` (plus `top_offset`). A spline wall takes no doors, windows, niches, profile, attached top, reinforcement or framing yet, and no curtain wall type.
 
 | Parameter | Type | | Description |
 |---|---|---|---|
@@ -438,15 +463,52 @@ No parameters.
 | `start` | [x, y] | required | Start point of the wall line. |
 | `base_offset` | number | optional | Base offset from the level, meters. |
 | `bulge` | number | optional | Arc walls: tan(sweep / 4), positive when the arc turns counter-clockwise from `start` to `end` (1 is a half circle; at most 10 either way). Ignored when `mid` is given. |
+| `control` | [[x, y], …] | optional | Spline walls: the control points of the cubic Bézier segments of the wall line (`p0, c1, c2, p1, c1, c2, p2…`, 3n + 1 of them for n segments, at most 64; as `element_get` shows them in `params.spline.control`), from `start` (`p0`) to `end` (the last), its direction carrying on where segments join. Instead of `through`. |
+| `cross_section` | string | optional | How the body stands: `Vertical` (default) or `Slanted`, leaning by `slant_angle` about its base (straight walls that are not curtain walls, with no profile). |
 | `height` | number | optional | Unconnected height in meters (default 3; 10'-0" in imperial projects). |
 | `level` | id or name | optional | Level id or name (default: the lowest level). |
 | `location_line` | string | optional | Which line of the wall `start`-`end` is: `Centerline` (default), `CoreCenter`, `FinishExterior`, `FinishInterior`, `CoreExterior` or `CoreInterior`. |
 | `major_arc` | boolean | optional | With `radius`: take the longer of the two arcs (default: the shorter). |
 | `mid` | [x, y] | optional | A point on the arc between the ends: makes an arc wall through the three points. |
+| `profile` | [JSON, …] | optional | An elevation profile (see `wall_profile_set`): the outline of the wall's face as curves in its elevation frame, `[u, z]` meters along `start`→`end` and above its base. Straight walls only. |
 | `radius` | number | optional | Arc walls: the radius in meters, positive when the arc turns counter-clockwise from `start` to `end`, negative clockwise; at least half the distance between the ends. Ignored when `mid` or `bulge` is given. |
+| `slant_angle` | number | optional | Slanted walls: the lean from the vertical in degrees, at most 75 either way: positive toward the exterior (left) face, negative toward the interior face. Given alone, it makes the wall slanted. The layers keep their thicknesses measured horizontally. |
+| `structural` | boolean | optional | A structural wall, one that takes reinforcement (default: as the wall type says; the template's concrete wall types are structural, its masonry and partitions are not). Changing the wall's type later leaves it as it is. |
+| `through` | [[x, y], …] | optional | Spline walls: the points `[x, y]` the wall line passes through between `start` and `end`, in order (at most 63; none makes a straight spline): a smooth curve through them all, whose bends must leave the face inside them a radius of 5 cm at least. |
 | `top_level` | id or name | optional | Level the top is attached to, instead of a height. |
 | `top_offset` | number | optional | Offset of the top from `top_level`, meters. |
 | `type` | id or name | optional | Wall type id or name (default: the default wall type). |
+
+### `walls_create`
+
+*edit* — Create walls along curves on a level: lines, arcs, circles, ellipses, rectangles, polygons and splines, the walls' location line. Curves joined end to end make walls joined end to end; `radius` rounds the corners between joined straight lines with arcs, and `offset` moves each chain of curves sideways (its corners meeting again). A circle becomes two half-circle walls, an arc of more than half a turn two arc walls, an ellipse spline walls of a quarter turn at most, a closed spline two spline walls. All the walls are one undo step; their ids come back in the order made.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `curves` | [JSON, …] | required | The curves the walls' location line follows (as `floor_create` takes them). |
+| `base_offset` | number | optional | Base offset from the level, meters. |
+| `height` | number | optional | Unconnected height in meters (default 3; 10'-0" in imperial projects). |
+| `join` | boolean | optional | The walls' ends may join other walls (default true); false keeps them square. |
+| `level` | id or name | optional | Level id or name (default: the lowest level). |
+| `location_line` | string | optional | Which line of the walls the curves are: `Centerline` (default), `CoreCenter`, `FinishExterior`, `FinishInterior`, `CoreExterior` or `CoreInterior`. |
+| `offset` | number | optional | Distance in meters the walls lie from the curves: to the left of an open chain (looking from its start), outside a closed one; negative the other way (default 0). |
+| `radius` | number | optional | Radius in meters of the arcs that round the corners between joined straight lines (default 0: sharp corners). |
+| `structural` | boolean | optional | Structural walls (default: as the wall type says). |
+| `top_level` | id or name | optional | Level the tops are attached to, instead of a height. |
+| `top_offset` | number | optional | Offset of the tops from `top_level`, meters. |
+| `type` | id or name | optional | Wall type id or name (default: the default wall type). |
+
+### `wall_fillet`
+
+*edit* — Round the corner between two straight walls with an arc wall of `radius`: both walls are trimmed or extended to meet (keeping the part each pick point is on, as `trim_corner` does), then cut back to where an arc of `radius` tangent to both leaves them, and the arc, a wall like the first, fills the gap. One undo step; returns the arc wall.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `a` | integer | required | First wall id. |
+| `b` | integer | required | Second wall id. |
+| `pick_a` | [x, y] | required | A point on the part of `a` to keep. |
+| `pick_b` | [x, y] | required | A point on the part of `b` to keep. |
+| `radius` | number | required | Radius of the arc's location line, meters. |
 
 ### `curtain_type_create`
 
@@ -548,7 +610,7 @@ No parameters.
 
 ### `niche_create`
 
-*edit* — Place a niche in a wall: a recess in one of its faces, centered on the wall unless `offset` or `point` is given. It is in the wall's left face (seen from its start to its end), in the right one with `flip_facing`, and with `point` in the face on the point's side. A project with no niche type gets a default one (see `niche_type_create`) in the same undo step. The wall keeps standing behind the niche: it is not split, and rooms, joins and framing ignore it. A niche that would overlap a door, a window or another niche of its wall cuts nothing; `element_get` then shows no `volume`.
+*edit* — Place a niche in a wall: a recess in one of its faces, centered on the wall unless `offset` or `point` is given. It is in the wall's left face (seen from its start to its end), in the right one with `flip_facing`, and with `point` in the face on the point's side. New projects carry a niche type; a project with none (an older file) gets the same default one (see `niche_type_create`) in the same undo step. The wall keeps standing behind the niche: it is not split, and rooms, joins and framing ignore it. A niche that would overlap a door, a window or another niche of its wall cuts nothing; `element_get` then shows no `volume`.
 
 | Parameter | Type | | Description |
 |---|---|---|---|
@@ -558,6 +620,42 @@ No parameters.
 | `sill` | number | optional | Height of its bottom above the wall's base, meters (default: the type's). |
 | `type` | id or name | optional | Niche type id or name (default: the first niche type; one is made when the project has none). |
 | `wall` | integer | optional | Id of the host wall; omit it to use the wall nearest `point`. |
+
+### `wall_opening_type_create`
+
+*edit* — Create a wall opening type: a plain hole `width` wide and `height` tall through a wall, with no door, window or frame in it, its bottom `sill` above the wall's base by default. Place wall openings with `wall_opening_create`.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `height` | number | optional | Height, meters (default 2.1; 7'-0" in imperial projects). |
+| `name` | string | optional | Type name, unique among wall opening types (default: the component's name and its width and height, in centimeters; in feet and inches in imperial projects). |
+| `sill` | number | optional | Height of its bottom above the wall's base in new wall openings, meters (default 0: from the floor). |
+| `width` | number | optional | Width along the wall, meters (default 0.9; 3'-0" in imperial projects). |
+
+### `wall_opening_create`
+
+*edit* — Place a wall opening in a wall: a plain rectangular hole through it (a passage with no door leaf or frame), centered on the wall unless `offset` or `point` is given. Its size is its type's: given `width` or `height`, it takes the wall opening type of that size (the other one from `type`, or the first wall opening type), made in the same undo step when the project has none. A project with no wall opening type gets a default one (90 x 210 cm from the floor; 3'-0" x 7'-0" in imperial projects). The wall opens through as it does for a door: plans show a gap where the cut passes through the opening, 3D views, elevations and sections a hole.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `height` | number | optional | Height, meters (default: the type's). |
+| `offset` | number | optional | Distance along the wall from its start to the opening's center, meters. |
+| `point` | [x, y] | optional | A point near the wall: the opening is centered at its projection. |
+| `sill` | number | optional | Height of its bottom above the wall's base, meters (default: the type's; 0 from the floor). |
+| `type` | id or name | optional | Wall opening type id or name (default: the first wall opening type; one is made when the project has none). |
+| `wall` | integer | optional | Id of the host wall; omit it to use the wall nearest `point`. |
+| `width` | number | optional | Width along the wall, meters (default: the type's). |
+
+### `wall_opening_set`
+
+*edit* — Change the size or the sill of wall openings. A new `width` or `height` gives each opening the wall opening type of its new size (its type when that is the size already, else the first of that size, else a new one made in the same undo step), so the other openings of its old type keep theirs. `sill` moves the openings up or down in their walls.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `ids` | [id, …] | required | Ids of the wall openings. |
+| `height` | number | optional | New height, meters. |
+| `sill` | number | optional | New height of the bottom above the wall's base, meters. |
+| `width` | number | optional | New width along the wall, meters. |
 
 ### `floor_create`
 
@@ -625,13 +723,31 @@ No parameters.
 
 ### `roof_edge_set`
 
-*edit* — Set the slope of one edge of a gable or hip roof's outline (edge `i` runs from outline point `i` to the next): `0` makes it a gable end, a positive slope an eave rising at that slope, `null` returns it to the shape's own.
+*edit* — Set the slope or the overhang of one edge of a roof's outline (edge `i` runs from outline point `i` to the next). Slope (gable and hip roofs): `0` makes the edge a gable end, a positive slope an eave rising at that slope, `null` returns it to the shape's own. Overhang: how far the roof reaches past the edge, `null` for the roof's own; the roof planes stay where the roof's overhang puts them, so the eave moves along its plane (lower when it reaches further out). What is left out stays as it is.
 
 | Parameter | Type | | Description |
 |---|---|---|---|
 | `edge` | integer | required | Edge index, from 0. |
 | `id` | integer | required | Roof id. |
+| `overhang` | number | optional | Overhang past the edge, meters (0 where the roof meets a wall or another roof), or `null` for the roof's overhang. |
 | `slope` | number | optional | Slope as rise over run (0.5 = 50 %), `0` for a gable end, or `null` for the roof's slope. |
+
+### `roof_join`
+
+*edit* — Join a roof to another it meets (a cross wing or bay against a main roof): its end runs on into the other roof, or is cut, until it meets that roof's surface, forming valleys, and the other roof is cut away under it. They stay joined when either changes; walls attached to either follow; areas, tiles, framing, schedules and IFC count each part once. Joining it again replaces the join.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `roof` | integer | required | The roof whose end runs into the other (the wing or bay). |
+| `to` | integer | required | The roof it meets (the main roof), cut away under it. |
+
+### `roof_unjoin`
+
+*edit* — Unjoin a roof from the roof it was joined to: both are built as drawn again.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `roof` | integer | required | Roof id. |
 
 ### `roof_opening_remove`
 
@@ -672,6 +788,7 @@ No parameters.
 | Parameter | Type | | Description |
 |---|---|---|---|
 | `position` | [x, y] | required | Center of the column in plan. |
+| `base_support` | string | optional | The support at its base in the analytical model: `fixed` (default) or `pinned`. |
 | `height` | number | optional | Unconnected height (default: the level's height). |
 | `level` | id or name | optional | Level id or name (default: the lowest level). |
 | `rotation` | number | optional | Rotation in plan, degrees. |
@@ -790,7 +907,7 @@ No parameters.
 
 ### `truss_create`
 
-*edit* — Lay out a parametric plane truss from `start` to `end`: a `flat` (default), `mono` or `gable` outline `height` deep (the rise at the apex or high end for mono and gable), `panels` bottom-chord panels and the web of `pattern` (`pratt`, the default, `howe`, `warren`, or for gables `kingpost`, `queenpost` and `fink`; a gable-only pattern on another shape is laid out as Pratt). Chords and diagonals are beams, verticals are columns, all ordinary elements the truss keeps in step with its parameters (`element_set` regenerates them, keeping their ids); a member edited or deleted by hand is detached and left alone. `copies` trusses are made `spacing` apart to the left of start → end. Default types come from the profile catalog for the `material` (steel: `Ue 150x60x20x2,00` chords, `Ue 100x50x17x2,00` web and posts; timber: `Peça 6x16` chords, `Peça 6x12` web and posts), made when missing; concrete is refused. Out-of-range values are refused. One undo step; returns the truss's `id` and its `members`.
+*edit* — Lay out a parametric plane truss from `start` to `end`: a `flat` (default), `mono` or `gable` outline `height` deep (the rise at the apex or high end for mono and gable), `panels` bottom-chord panels and the web of `pattern` (`pratt`, the default, `howe`, `warren`, or for gables `kingpost`, `queenpost` and `fink`; a gable-only pattern on another shape is laid out as Pratt). Chords and diagonals are beams, verticals are columns, all ordinary elements the truss keeps in step with its parameters (`element_set` regenerates them, keeping their ids); a member edited or deleted by hand is detached and left alone. Each chord is one continuous beam per straight run (two top chords on a gable). Verticals stand between the chords: on the faces of solid chords, or inside a channel that opens toward the web, and they are turned so the side nearest the chords' width lies across the truss. Where the truss ends on a vertical (both ends of a flat truss, the high end of a mono one) the chords run on over it and the vertical at the far end is turned around, so the ends are closed. `copies` trusses are made `spacing` apart to the left of start → end. Default types come from the profile catalog for the `material` (steel: `Ue 150x60x20x2,00` chords laid on their sides, the bottom one open upward and the top one downward, `Ue 100x50x17x2,00` diagonals laid the same way and posts inside the chords; timber: `Peça 6x16` chords, `Peça 6x12` web and posts), made when missing; concrete is refused. Out-of-range values are refused. One undo step; returns the truss's `id` and its `members`.
 
 | Parameter | Type | | Description |
 |---|---|---|---|
@@ -832,16 +949,19 @@ No parameters.
 
 ### `rebar_create`
 
-*edit* — Add a set of bars to a beam or column: `layout` is `top` or `bottom` (beams), `perimeter` (columns) with `count` bars, `sides` (beams: `count` side bars on each side face, or as many as keep them `spacing` apart over the height), or `stirrups` every `spacing`. The bars are `cover` inside the faces (default 2.5 cm) and follow the host: along an arc beam they follow the arc, each at its own radius, and the stirrups are radial. Top and bottom bars that do not fit side by side (a clear distance of the bar diameter, at least 2 cm) go in a second layer. Bars along a beam longer than `max_length` are made of pieces overlapping by `lap`, the splices of neighbouring bars staggered. A column's `perimeter` bars are `count` spread around its section, or given face by face with `faces` (a bar count for each face of the section, its two corner bars included, the corner bars shared between faces; the column's `derived.faces` lists the faces in order) or `face_spacing`; on a curved face they stand at even angles. Its `stirrups` follow the section's outline, and `ties` adds cross-ties every `spacing`: a hooked bar from each bar between the corners to the bar opposite. With `max_length` a column's vertical bars are cut in lifts that lap by `lap`. `same_type` gives the set to every column (or beam) of the host's type.
+*edit* — Add a set of bars to a beam or column: `layout` is `top` or `bottom` (beams), `perimeter` (columns) with `count` bars, `sides` (beams: `count` side bars on each side face, or as many as keep them `spacing` apart over the height), or `stirrups` every `spacing`. The bars are `cover` inside the faces (default 2.5 cm) and follow the host: along an arc beam they follow the arc, each at its own radius, and the stirrups are radial. Top and bottom bars that do not fit side by side (a clear distance of the bar diameter, at least 2 cm) go in a second layer. Bars along a beam longer than `max_length` are made of pieces overlapping by `lap`, the splices of neighbouring bars staggered. A column's `perimeter` bars are `count` spread around its section, or given face by face with `faces` (a bar count for each face of the section, its two corner bars included, the corner bars shared between faces; the column's `derived.faces` lists the faces in order) or `face_spacing`; on a curved face they stand at even angles. Its `stirrups` follow the section's outline, and `ties` adds cross-ties every `spacing`: a hooked bar from each bar between the corners to the bar opposite, or only from the bars on the faces listed in `tie_faces`. With `max_length` a column's vertical bars are cut in lifts that lap by `lap`, all at the same heights unless `stagger` moves the splices of every other bar around the section up (half a lap, or an offset). `same_type` gives the set to every column (or beam) of the host's type. Stirrups are closed by two hooks at one corner, bent into the section by `hook` degrees with straight ends of `tail` bar diameters (at least 5 cm), counted in their length and weight. With `anchor`, a beam's top, bottom and side bars run on into the columns and pile caps its ends frame into (along an arc beam, on their own circles): up to the support's far face less the cover, at most the anchorage length past its near face. Where that does not fit, top and bottom bars end in a 90° hook (`anchor_hook`) whose leg makes up the anchorage (at least 8 bar diameters, inside the support's height less the cover). Where another beam carries on in line from the other side of the support, the bars of both run half a lap past its middle, so they lap inside it (or reach its far face less the cover when it is not that deep). The anchorage counts in the bars' length before they are spliced.
 
 | Parameter | Type | | Description |
 |---|---|---|---|
 | `host` | integer | required | Beam or column id. |
 | `layout` | string | required | `top`, `bottom`, `perimeter`, `sides`, `stirrups` or `ties`. |
+| `anchor` | boolean or number | optional | Beams, `top`, `bottom` and `sides`: anchor the bars into the columns and pile caps the beam's ends frame into: `true` for 40 bar diameters past the support's near face, or the anchorage length in bar diameters, 10 to 100 (default false: the bars stop the cover short of the ends). Where another beam carries on in line beyond the support, the bars of the two lap inside it by `lap` (40 bar diameters where bars are kept whole). At an end joined to another beam, `lap_at_joins` applies instead. |
+| `anchor_hook` | string | optional | With `anchor`: how top and bottom bars bend where the support is too shallow for the straight anchorage: `auto` (default: top bars down, bottom bars up), `down`, `up` or `none` (straight to the far face less the cover). Side bars never bend. |
 | `count` | integer | optional | Number of longitudinal bars (default: 2 in beams, 4 in columns), or of side bars on each side face (default 1, unless `spacing` is given). |
 | `cover` | number | optional | Concrete cover, meters (default 0.025; 1 1/2" in imperial projects). |
 | `face_spacing` | number | optional | Columns, `perimeter`: instead of `faces`, the largest distance between bars on every face, meters. |
 | `faces` | [id, …] | optional | Columns, `perimeter`: the number of bars on each face of the section, in the order of the column's `derived.faces`, the two corner bars of a face included (at least 2). |
+| `hook` | number | optional | `stirrups`: the angle the two hooks that close each stirrup are bent by, degrees, 90 to 180 (default 135); 0 for none (the closed outline alone). |
 | `lap` | number | optional | Lap length of the splices, meters (default: 40 bar diameters). |
 | `lap_at_joins` | boolean | optional | Beams, bars along the beam: run them half a lap past each end joined to another beam that carries on in the same line (the beams of a ring), so the bars of the two lap there (default false: they stop the cover short of the end). The lap is `lap`, or 40 bar diameters where bars are kept whole (`max_length` 0). |
 | `lifts` | [number, …] | optional | Columns, `perimeter`: heights above the column's base where its vertical bars are cut, rising (the construction joints): the bars of each lift run `lap` past the next height. Instead of the equal lifts of `max_length`. |
@@ -850,31 +970,38 @@ No parameters.
 | `partition` | string | optional | The part of the structure the sets belong to (e.g. "FOUNDATION", "WALL"), which schedules filter and group by (default: none). |
 | `same_type` | boolean | optional | Also give the set to every other column (or beam) of the host's type (default false). |
 | `spacing` | number | optional | Stirrup spacing, meters (default 0.15; 6" in imperial projects), or the largest distance between side bars over the height when no `count` is given. |
+| `stagger` | number or string | optional | Columns, `perimeter` cut in lifts (`max_length` or `lifts`): splice every other bar around the section higher, so neighbouring bars do not lap at the same heights: `none` (default), `half_lap` (half the lap length) or an offset in meters, above 0 and at most `(max_length - lap) / 2`. A staggered bar still runs from the base to the top: its first piece is longer by the offset and its last shorter (a splice moved to less than a lap below the top is left out); with `max_length` the lifts are made shorter where needed so the longer first piece stays within it. |
+| `tail` | number | optional | `stirrups`: the straight end of each hook, in bar diameters (default 10; at least 5 cm). |
+| `tie_faces` | [integer or string, …] | optional | Columns, `ties`: tie only the bars on these faces of the section, by their name or index in the column's `derived.faces` (an annular sector's `outer_arc`, `end_side`, `inner_arc` and `start_side`, 0 to 3; a rectangle's `x_max`, `y_max`, `x_min`, `y_min`), e.g. the two arcs of an annular sector `["outer_arc", "inner_arc"]`. Default: every face, as before (so a sector's radial sides are tied too). Each tie still runs to the bar opposite. |
 | `type` | id or name | optional | Bar type id or name (default: the type nearest 10 mm, or 5 mm for stirrups; 1/2" and 3/8" in imperial projects). |
 
 ### `rebar_typical`
 
-*edit* — Give beams and columns without reinforcement a typical one: beams two (three when 20 cm wide or more) 10 mm bars at the bottom, two 8 mm at the top (both lap spliced past the stock length) and 5 mm stirrups every 15 cm; columns four 10 mm bars (six in round ones) and 5 mm ties every 15 cm. Default: every beam and column of `level` (or of the project).
+*edit* — Give beams and columns without reinforcement a typical one: beams two (three when 20 cm wide or more) 10 mm bars at the bottom, two 8 mm at the top (both lap spliced past the stock length) and 5 mm stirrups every 15 cm; columns four 10 mm bars (six in round ones) and 5 mm ties every 15 cm. The stirrups are closed by two hooks (`hook`, `tail`). With `anchor`, the beams' top and bottom bars run into the columns and pile caps their ends frame into, as `rebar_create`'s. Default: every beam and column of `level` (or of the project).
 
 | Parameter | Type | | Description |
 |---|---|---|---|
+| `anchor` | boolean or number | optional | Anchor the beams' top and bottom bars into the columns and pile caps their ends frame into: `true` for 40 bar diameters, or the anchorage length in bar diameters, 10 to 100 (default false). Columns are not affected. |
+| `anchor_hook` | string | optional | With `anchor`: how the bars bend where a support is too shallow for the straight anchorage: `auto` (default: top bars down, bottom bars up), `down`, `up` or `none`. |
 | `elements` | [id, …] | optional | Beam and column ids (default: all of `level`, or of the project). |
+| `hook` | number | optional | The angle the two hooks that close each stirrup are bent by, degrees, 90 to 180 (default 135); 0 for none. |
 | `level` | id or name | optional | Level id or name, when no elements are given. |
+| `tail` | number | optional | The straight end of each hook, in bar diameters (default 10; at least 5 cm). |
 
 ### `rebar_copy`
 
-*edit* — Copy the reinforcement sets of one host (all, or those of `sets`) to other hosts of the same kind and section in one step: columns and beams of the same type or of types with the same section, walls and strip footings of the same type. Each copy keeps its bar type, layout, cover, splices, partition and hand-given mark. Floors and slab foundations, whose sets keep plan points, are not copied. With `replace`, each target's own sets go first. Nothing is changed when a target does not match. Returns the created set ids and those replaced.
+*edit* — Copy the reinforcement sets of one host (all, or those of `sets`) to other hosts of the same kind and section in one step: columns and beams of the same type or of types with the same section, walls, strip footings, pile caps and piles of the same type. Each copy keeps its bar type, layout, cover, splices, partition and hand-given mark. Floors and slab foundations, whose sets keep plan points, are not copied. With `replace`, each target's own sets go first. Nothing is changed when a target does not match. Returns the created set ids and those replaced.
 
 | Parameter | Type | | Description |
 |---|---|---|---|
-| `from` | integer | required | The host whose sets are copied: a column, beam, wall or strip footing. |
+| `from` | integer | required | The host whose sets are copied: a column, beam, wall, strip footing, pile cap or pile. |
 | `to` | [id, …] | required | The hosts that receive them. |
 | `replace` | boolean | optional | Delete the targets' own sets first (default false: add beside them). |
 | `sets` | [id, …] | optional | The sets of `from` to copy (default all). |
 
 ### `wall_rebar_create`
 
-*edit* — Reinforce walls, straight or arc: `horizontal` bars up the wall (ring bars in an arc wall, each as long as the arc at its own radius) and `vertical` bars along it near each face, and `ties` between the faces. With none of the three given, horizontal and vertical bars every 15 cm on both faces. Bars lie `cover` inside the faces of the wall's structure (its core layers), stop at its ends and around its doors and windows, and those longer than `max_length` are lap spliced, neighbouring splices staggered. Horizontal bars may close up towards the base (`zones`); vertical bars may cover part of the height, start between those of another set (`offset`) and have bent ends. Each call adds sets, so a second call makes the additional bars of a zone. One set per family and face, in one undo step; the bars follow the wall.
+*edit* — Reinforce walls, straight or arc: `horizontal` bars up the wall (ring bars in an arc wall, each as long as the arc at its own radius) and `vertical` bars along it near each face, and `ties` between the faces. With none of the three given, horizontal and vertical bars every 15 cm on both faces. Bars lie `cover` inside the faces of the wall's structure (its core layers), stop at its ends and around its doors and windows, and those longer than `max_length` are lap spliced, neighbouring splices staggered. Horizontal bars may close up towards the base (`zones`); vertical bars may cover part of the height, start between those of another set (`offset`) and have bent ends. Each call adds sets, so a second call makes the additional bars of a zone. One set per family and face, in one undo step; the bars follow the wall. Without `walls`, only structural walls are reinforced: the others that could take bars are listed in `not_structural`, with a `warning` when no wall was reinforced.
 
 | Parameter | Type | | Description |
 |---|---|---|---|
@@ -921,7 +1048,7 @@ No parameters.
 
 ### `strip_rebar_create`
 
-*edit* — Reinforce strip footings, straight or arc: bars across the footing (`transverse_spacing` apart along it; radial in an arc strip) and bars along it (`longitudinal_spacing` apart across it; ring bars in an arc strip, each as long as the arc at its own radius), in the bottom and top `layers`. A top bar across the footing follows its top, up the slopes of a haunched section and flat between the faces of its beam, and its ends turn down to the bottom layer, closing the edges. The bars along a haunched footing follow the slopes, and leave the beam to its own: `beam` gives it stirrups over the full height of the section, top, bottom and side bars (a haunched strip gets stirrups and two top bars by default; `false` for none). Bars along the strip longer than `max_length` are lap spliced, neighbouring splices staggered. One set per layer and direction, in one undo step; the bars follow the strip.
+*edit* — Reinforce strip footings, straight or arc: bars across the footing (`transverse_spacing` apart along it; radial in an arc strip) and bars along it (`longitudinal_spacing` apart across it; ring bars in an arc strip, each as long as the arc at its own radius), in the bottom and top `layers`. A top bar across the footing follows its top, up the slopes of a haunched section and flat between the faces of its beam, and its ends turn down to the bottom layer, closing the edges. The bars along a haunched footing follow the slopes, and leave the beam to its own: `beam` gives it stirrups over the full height of the section (closed by two hooks, `hook` and `tail`), top, bottom and side bars (a haunched strip gets stirrups and two top bars by default; `false` for none). Bars along the strip longer than `max_length` are lap spliced, neighbouring splices staggered. One set per layer and direction, in one undo step; the bars follow the strip.
 
 | Parameter | Type | | Description |
 |---|---|---|---|
@@ -938,6 +1065,48 @@ No parameters.
 | `strips` | [id, …] | optional | Strip footing ids (default: those of `level`, or of the project). |
 | `transverse_spacing` | number | optional | Distance between the bars across the footing, along it, meters (default 0.15; 6" in imperial projects; 0 for none). |
 | `type` | id or name | optional | Bar type id or name of the bars across the footing (default: the type nearest 10 mm; 1/2" in imperial projects). |
+
+### `pile_cap_rebar_create`
+
+*edit* — Reinforce pile caps (`caps`, or those of `level` or of the project that have no reinforcement yet), one set per family, in one undo step. The sets are laid out from each cap's layout and outline whenever the model changes, so they follow its type: change a cap type's layout and its caps' bars are laid out for the new one. - `bottom` bars over the piles: in a cap of three piles a band of `count` bars between each two piles (along the sides of the triangle), in a cap of four a band along each side of the square (and with `diagonals` one across each diagonal), each band as wide as a pile and centered on the line through the two piles; in a cap of two piles or of a line, `count` bars along the line of the piles across the cap's width; in a cap of one pile, a round cap and a ring cap, a mesh `spacing` apart both ways. They lie on the piles' heads (the embedment, at least the cover, above the cap's bottom), crossing bands one on the other, and their ends turn up the side faces by `bend`. - `top`: a mesh both ways under the top, its ends turned down by `bend`. - `sides`: horizontal closed loops around the cap's outline (both faces of a ring) at most `spacing` apart between the bottom and the top bars, closed by two hooks at a corner as stirrups are. - `stirrups`: vertical closed stirrups across a cap of two piles or of a line, every `spacing` along it, as a beam's; other caps have no simple conventional stirrups and get none. Each family is its values or `false` for none (all four by default; stirrups only in caps of two piles or a line). Bars lie `cover` inside the faces: the stirrups outermost, the side loops inside them, the bottom and top bars inside both. Bottom and top bars longer than `max_length` are lap spliced. Returns the sets created, the caps reinforced and those `skipped` (`{cap, reason}`: already reinforced when chosen by level or project, or too small for the cover).
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `bottom` | JSON | optional | The bottom bars: their values, or `false` for none. |
+| `caps` | [id, …] | optional | Pile cap ids (default: the caps of `level`, or of the project, that have no reinforcement). |
+| `cover` | number | optional | Concrete cover, meters (default 0.025; 1 1/2" in imperial projects). |
+| `lap` | number | optional | Lap length of the splices, meters (default: 40 bar diameters). |
+| `level` | id or name | optional | Level id or name, when no caps are given. |
+| `max_length` | number | optional | Longest bottom or top bar, meters (default: the stock length, 12 m, or 40' in imperial projects): longer bars are lap spliced. 0 keeps whole bars. |
+| `partition` | string | optional | The part of the structure the sets belong to (e.g. "FOUNDATION"), which schedules filter and group by (default: none). |
+| `sides` | JSON | optional | The side loops: their values, or `false` for none. |
+| `stirrups` | JSON | optional | The stirrups of caps of two piles or of a line: their values, or `false` for none. |
+| `top` | JSON | optional | The top mesh: its values, or `false` for none. |
+| `type` | id or name | optional | Bar type id or name of the bottom bars (default: the type nearest 10 mm; 1/2" in imperial projects). |
+
+### `pile_rebar_create`
+
+*edit* — Reinforce piles (`piles`, the piles of `caps`, or else the piles of `level` or of the project that have no reinforcement yet), in one undo step: longitudinal bars around the section (`count`, or as many as keep them at most `spacing` apart; in a square pile at its corners and between them) from `length` below the head (0: the whole pile, to the cover above the toe) up to `projection` above it, into the cap; under a cap they reach at most the cap's top less the cover. Around them, over the same length, a spiral (a helix rising `pitch` a turn, drawn in chords with the coil's exact length, `sqrt((2πr)² + pitch²)` a turn; in a square pile on the circle inside its sides) or closed ties every `pitch`, closed by two hooks (`hook`, `tail`). Bars longer than `max_length` are lap spliced in lifts. The sets follow their piles: the piles of a cap whose type changes keep theirs, and a pile the change adds takes the sets of the cap's first reinforced pile. Returns the sets created, the piles reinforced and those `skipped` (`{pile, reason}`: already reinforced when chosen by level or project).
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `caps` | [id, …] | optional | Pile cap ids whose piles are reinforced. |
+| `count` | integer | optional | Longitudinal bars around the section, 1 to 200 (default: 6 in round piles, 4 in square ones, unless `spacing` is given; 0 for none). |
+| `cover` | number | optional | Concrete cover, meters (default 0.025; 1 1/2" in imperial projects). |
+| `hook` | number | optional | Ties: the angle the two hooks that close each tie are bent by, degrees, 90 to 180 (default 135); 0 for none. |
+| `lap` | number | optional | Lap length of the splices, meters (default: 40 bar diameters). |
+| `length` | number | optional | The length reinforced below the head, meters (default 0: the whole pile). |
+| `level` | id or name | optional | Level id or name, when no piles or caps are given (default: the whole project). |
+| `max_length` | number | optional | Longest longitudinal bar, meters (default: the stock length, 12 m, or 40' in imperial projects): longer bars are cut in lifts that lap. 0 keeps whole bars. |
+| `partition` | string | optional | The part of the structure the sets belong to (e.g. "FOUNDATION"), which schedules filter and group by (default: none). |
+| `piles` | [id, …] | optional | Pile ids. |
+| `pitch` | number | optional | The spiral's rise per turn, or the ties' spacing, meters (default 0.15; 6" in imperial projects). |
+| `projection` | number | optional | How far the longitudinal bars run on above the head into the cap, meters (default: 40 bar diameters); under a cap, at most to its top less the cover. |
+| `spacing` | number | optional | Instead of `count`, the largest distance between the bars around the section, meters. |
+| `tail` | number | optional | Ties: the straight end of each hook, in bar diameters (default 10; at least 5 cm). |
+| `transverse` | string | optional | `spiral` (default in round piles), `ties` (default in square piles) or `none`. |
+| `transverse_type` | id or name | optional | Bar type id or name of the spiral or ties (default: the type nearest 5 mm; 3/8" in imperial projects). |
+| `type` | id or name | optional | Bar type id or name of the longitudinal bars (default: the type nearest 10 mm; 1/2" in imperial projects). |
 
 ### `bar_marks_list`
 
@@ -996,7 +1165,7 @@ No parameters.
 
 ### `bar_tag_create`
 
-*edit* — Tag a reinforcement set in a plan, an elevation or a section: a text such as `25 N1 Ø12.5 c/12 C=500` (the count, the mark, the diameter in millimeters, the spacing in centimeters for sets with one, the length of one bar in centimeters, `C=var` when they differ; a set of several marks shows its first and `+`), derived from the set each time; `multiplier` writes `2x` first for a set repeated on both faces. The view draws the set's bars as thin lines (dots where seen end-on), so the tag points at them. The tag goes with its view and its set. A project gets a bar tag type (2.5 mm text) with its first tag; `element_get` gives the text (`derived.text`) and `element_set` changes the tag's `params`.
+*edit* — Tag a reinforcement set in a plan, an elevation or a section: a text such as `25 N1 Ø12.5 c/12 C=500` (the count, the mark, the diameter in millimeters, the spacing in centimeters for sets with one, the length of one bar in centimeters, `C=var` when they differ; a set of several marks shows its first and `+`, or with `marks: all` every mark, runs joined: `N25, N35–N48`), derived from the set each time; `multiplier` writes `2x` first for a set repeated on both faces, and `prefix` and `suffix` frame the text (`INF … `, `… SUP`) to tell layers apart. The view draws the set's bars as thin lines (dots where seen end-on), so the tag points at them. The tag goes with its view and its set. A project gets a bar tag type (2.5 mm text) with its first tag; `element_get` gives the text (`derived.text`) and `element_set` changes the tag's `params`.
 
 | Parameter | Type | | Description |
 |---|---|---|---|
@@ -1004,9 +1173,12 @@ No parameters.
 | `set` | integer | required | The reinforcement set (or shaped bars) to tag. |
 | `view` | id or name | required | View id or name: a floor or ceiling plan, an elevation or a section. |
 | `leader` | [x, y] | optional | Where a leader from the text points (default: no leader). |
+| `marks` | string | optional | The marks of a set with several: `first` (the first and `+`, the default) or `all` (every mark, runs of consecutive numbers joined: `N25, N35–N48`). |
 | `multiplier` | integer | optional | How many times the set is repeated: 2 writes `2x` first (1 to 100; default 1). |
 | `parts` | object | optional | The parts of the text to write, `{count, mark, diameter, spacing, length}`, each true or false (default: all). |
+| `prefix` | string | optional | Text written first, such as `INF` (one line, at most 32 characters). |
 | `rotation_deg` | number | optional | Angle of the text, degrees counter-clockwise (default 0). |
+| `suffix` | string | optional | Text written last, such as `SUP` (one line, at most 32 characters). |
 | `type` | id or name | optional | Bar tag type id or name (default: the default bar tag type). |
 
 ### `connections_create`
@@ -1022,9 +1194,11 @@ No parameters.
 
 ### `analytical_model`
 
-*query* — The analytical model of the structure: structural columns and beams as members along their center lines between shared nodes. Beams framed into columns end on the column axis, beams ending on beams end on their line, and members are split where others connect. Each member carries its `section`: the profile's name, `width` and `height` (m), `area` (m²), `ix`, `iy` and `j` (m⁴).
+*query* — The analytical model of the structure: structural columns and beams as members along their center lines between shared nodes. Beams framed into columns end on the column axis, beams ending on beams end on their line, and members are split where others connect; a column top that only beams frame into ends on their axis. Support nodes (column bases) carry their `base_support` (`fixed` or `pinned`, the column's) and `restraint` (`[ux, uy, uz, rx, ry, rz]`, true where held). Each member carries its `section`: the profile's name, `shape` and `material`, `width` and `height` (m), `area` (m²), `ix`, `iy` and `j` (m⁴), about the section axes the document's `axes` describes. The members of an arc beam follow its arc: each has an `arc` (`bulge`, `center`, `radius`, `sweep` in degrees) and the arc's `length`. An arc beam framed into a column whose axis is off its arc ends on the arc nearest the axis, and a member of `kind` `link` (`rigid`, no section) joins that end to the column's node. An annular-sector column's node is its section's centroid (off its insertion point, the middle of its box). `materials` lists the members' materials with their `modulus`, `shear_modulus`, `poisson`, `density` and strengths (SI units, null where unknown).
 
-No parameters.
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `arc_segments` | integer | optional | Split each curved member (part of an arc beam) into this many straight members, between new nodes on its arc, for programs that take only straight members (1 to 360; default: keep the arcs). |
 
 ### `analytical_export`
 
@@ -1033,6 +1207,7 @@ No parameters.
 | Parameter | Type | | Description |
 |---|---|---|---|
 | `path` | string | required | Path of the .json file to write. |
+| `arc_segments` | integer | optional | Split each curved member (part of an arc beam) into this many straight members, between new nodes on its arc, for programs that take only straight members (1 to 360; default: keep the arcs). |
 
 ### `footing_create`
 
@@ -1267,7 +1442,7 @@ No parameters.
 
 ### `roof_check`
 
-*query* — Check a roof against its covering: the least slope its tiles take and the roof's slopes, the area covered, the number of tiles and their weight, and its framing (purlins, rafters, battens and truss members: lengths, the number of trusses and the volume). The covering and framing are set on the roof's type (`type_set` with `covering` and `framing`).
+*query* — Check a roof against its covering: the least slope its tiles take and the roof's slopes, the area covered, the number of tiles and their weight, and its framing (purlins, rafters, battens and truss members: lengths, the number of trusses and the volume). The covering and framing are set on the roof's type (`type_set` with `covering` and `framing`). A roof joined to another (`roof_join`) that does not meet it is an issue; `join` gives its join.
 
 | Parameter | Type | | Description |
 |---|---|---|---|
@@ -1285,13 +1460,14 @@ No parameters.
 | `height` | number | optional | Height above the base, meters (default: up to the level above, else 3; 10'-0" in imperial projects). |
 | `level` | id or name | optional | Level id or name (default: the lowest level). |
 | `outline` | [[x, y], …] | optional | Base outline `[[x, y], …]` in plan, closed (at least three points); or `curves`. |
+| `plan_label` | string | optional | What floor plans write on the mass: `area` (of the mass floor, the default), `volume`, `area_and_volume` or `none`. |
 | `top` | [[x, y], …] | optional | Top outline of a loft `[[x, y], …]` (default: the base outline, an extrusion). |
 | `top_inset` | number | optional | Loft to the base outline set in by this distance, meters (instead of `top`). |
 | `type` | id or name | optional | Type id or name (default: the category's default type). |
 
 ### `sketch_get`
 
-*query* — The curves an element's outline is drawn with: its sketch, or lines along its outline and openings when it has none (floors, ceilings, roofs, masses and the other sketched elements, regions among them).
+*query* — The curves an element's outline is drawn with: its sketch, or lines along its outline and openings when it has none (floors, ceilings, roofs, masses and the other sketched elements, regions among them). For a wall, its elevation profile in the wall's elevation frame (`[u, z]`: meters along its location line from its start and above its base; `frame` is `wall_elevation`), or the rectangle of its length and height when it has none (`profile` false).
 
 | Parameter | Type | | Description |
 |---|---|---|---|
@@ -1299,12 +1475,12 @@ No parameters.
 
 ### `sketch_set`
 
-*edit* — Draw an element's outline again from curves (edit its boundary): floors, roofs and regions take the loops inside the outline as their openings; ceilings and masses take one loop. The element keeps the curves, so `sketch_get` gives them back. A terrain's measured points can change in the same step (`points`).
+*edit* — Draw an element's outline again from curves (edit its boundary): floors, roofs and regions take the loops inside the outline as their openings; ceilings and masses take one loop. The element keeps the curves, so `sketch_get` gives them back. A terrain's measured points can change in the same step (`points`). A wall takes the curves as its elevation profile, in its elevation frame (as `wall_profile_set` does).
 
 | Parameter | Type | | Description |
 |---|---|---|---|
 | `curves` | [JSON, …] | required | The curves, closed into loops. |
-| `id` | integer | required | Element id (a floor, ceiling, roof, mass, shaft, terrain, pad, or a filled or masking region). |
+| `id` | integer | required | Element id (a floor, ceiling, roof, mass, shaft, terrain, pad, a filled or masking region, or a wall). |
 | `points` | [[number, …], …] | optional | Terrain only: measured points `[[x, y, z], …]` replacing the current ones (points that repeat another in plan are dropped). |
 
 ### `mass_floors_set`
@@ -1335,15 +1511,16 @@ No parameters.
 
 ### `sweep_create`
 
-*edit* — Create a swept profile: the profile of its type carried along `path` in plan, `base_offset` above the level, on the left of the path walking along it (`flip` puts it on the right); `closed` runs the path back to its first point (around a room). A project without a sweep type gets one (a baseboard).
+*edit* — Create a swept profile: the profile of its type carried along `path` in plan, `base_offset` above the level, on the left of the path walking along it (`flip` puts it on the right); `closed` runs the path back to its first point (around a room). Instead of points, the path may be drawn with `curves` (lines and arcs chained end to end, or one circle), as `floor_create` takes them: arcs stay arcs (the profile follows them square to the path, and the volume is exact), the path runs the way the first curve runs and is closed when the chain closes; a circle runs counter-clockwise, so the profile is inside it unless flipped. A project without a sweep type gets one (a baseboard).
 
 | Parameter | Type | | Description |
 |---|---|---|---|
-| `path` | [[x, y], …] | required | Points of the path in plan (at least 2; 3 when closed). |
 | `base_offset` | number | optional | Height of the path above the level, meters (default 0). |
-| `closed` | boolean | optional | Run the path back to its first point. |
+| `closed` | boolean | optional | Run the path back to its first point (with `curves`: the curves must close). |
+| `curves` | [JSON, …] | optional | The path drawn with curves instead of points: lines, arcs (`bulge` or `through`) and circles (alone), as in `floor_create`; rectangles and polygons make closed paths of lines. |
 | `flip` | boolean | optional | Put the profile on the right of the path. |
 | `level` | id or name | optional | Level id or name (default: the lowest level). |
+| `path` | [[x, y], …] | optional | Points of the path in plan (at least 2; 3 when closed). Give these or `curves`. |
 | `type` | id or name | optional | Type id or name (default: the category's default type). |
 
 ### `sweep_type_create`
@@ -1381,6 +1558,43 @@ No parameters.
 | `top_level` | id or name | optional | Level the shaft rises to (default: the highest level above its own). |
 | `top_offset` | number | optional | Top above `top_level`, meters (default 0). |
 | `type` | id or name | optional | Type id or name (default: the category's default type). |
+
+### `interior_elevations_create`
+
+*edit* — Place an interior elevation marker in a space closed by walls (a room's, or any other) and make a view of each of its faces. In the `directions` mode (the default) the faces are up to four sides at right angles: each view looks from the marker at the wall on that side, through the whole space. In the `walls` mode there is a view per wall of the space with at least `min_length` along it: each looks square on at the face of its wall that bounds the space, from `distance` in front of it (from the marker, when it stands nearer), showing that wall's stretch of the space. Every view is cropped across to what it shows and from the level to the ceiling or what covers the space above (else the room's height, else the level above), and follows the walls, the marker and the room as they change. Views are named after the room and numbered clockwise from north ("Kitchen 1", "Kitchen 2"…), at 1:50.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `distance` | number | optional | Walls: how far in front of its wall each view is cut, meters (default 1). |
+| `level` | id or name | optional | Level id or name, with `position` (default: the lowest level). |
+| `min_length` | number | optional | Walls: the least length of a wall along the space for it to get a view, meters (default 0.3), leaving out column faces and short returns. |
+| `mode` | string | optional | `directions` (default: up to four sides) or `walls` (a view per wall). |
+| `position` | [x, y] | optional | Where the marker stands in plan, `[x, y]` (with no `room`). |
+| `room` | integer | optional | Room id: the marker stands at its point, on its level, and the views take its name. Or give `position`. |
+| `rotation` | number | optional | Directions: turn of the sides counter-clockwise, degrees (default 0: facing north, east, south and west of the plan), to face slanted walls. |
+| `sides` | [string, …] | optional | Directions: the sides to show, `north`, `east`, `south`, `west` (default all four). |
+| `walls` | [id, …] | optional | Walls: the ids of the walls to show (default every wall of the space long enough). |
+
+### `interior_elevation_faces_set`
+
+*edit* — Set the faces an interior elevation marker shows: `sides` for a marker in the directions mode, `walls` (ids) for one in the walls mode. Views are made for the faces added (numbered with the lowest numbers free) and deleted, with their viewports on sheets, for the faces left out. A wall the marker already shows may stay in the list after it stopped bounding the space. One undo step.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `marker` | integer | required | Marker id. |
+| `sides` | [string, …] | optional | Directions mode: the sides to show, `north`, `east`, `south`, `west` (at least one). |
+| `walls` | [id, …] | optional | Walls mode: the ids of the walls to show (at least one), among the walls of the marker's space long enough (see `element_get`'s `derived.walls`) and those it shows already. |
+
+### `interior_elevation_mode_set`
+
+*edit* — Set what an interior elevation marker shows: `directions` (up to four sides at right angles) or `walls` (a view per wall of its space, with `distance` and `min_length`). Changing the mode deletes the marker's views and makes those of every face of the new mode. In the walls mode, a new `distance` moves where its views are cut and a new `min_length` deletes the views of walls of the space now too short (walls it lets in are added with `interior_elevation_faces_set`); it is refused when no view would be left. One undo step.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `marker` | integer | required | Marker id. |
+| `mode` | string | required | `directions` or `walls`. |
+| `distance` | number | optional | Walls: how far in front of its wall each view is cut, meters (default: as it is, else 1). |
+| `min_length` | number | optional | Walls: the least length of a wall along the space for it to get a view, meters (default: as it is, else 0.3). |
 
 ### `shaft_type_create`
 
@@ -1782,7 +1996,7 @@ No parameters.
 
 ### `mep_fittings`
 
-*query* — The fittings where pipes and conduits meet, counted by category, kind, angle (elbows), diameters and system: the fittings takeoff.
+*query* — The fittings where pipes and conduits meet, counted by category, kind, angle (elbows), diameters and system: the fittings takeoff. Pipe fittings whose runs are all of one pipe series are matched to its catalog: they add their `name`, the series `code`, `size` and `size2`, a `status` (`matched`, `composite`: a main fitting plus reducers, or `missing`: the series sells no such fitting), `missing` with the `reason` (and its `reason_code`: angle, size or sizes), and, for composites, the `pieces` (name, kind, size, size2).
 
 | Parameter | Type | | Description |
 |---|---|---|---|
@@ -1805,11 +2019,74 @@ No parameters.
 
 ### `mep_size_apply`
 
-*edit* — Give each sized pipe the smallest pipe type of the project at least as wide as `mep_sizing` requires. Pipes already wide enough keep their type unless `downsize` is set.
+*edit* — Give each sized pipe the type `mep_sizing` requires. A pipe whose type is a size of a pipe series gets that series' type of the required size, made (named after the series and size) when the project lacks it; other pipes get the smallest pipe type of no series at least as wide. Pipes already wide enough keep their type unless `downsize` is set. Returns the pipes `changed` and the types `created`.
 
 | Parameter | Type | | Description |
 |---|---|---|---|
 | `downsize` | boolean | optional | Also narrow pipes wider than required. |
+
+### `pipe_catalog`
+
+*query* — The built-in pipe series (Brazilian, European and US product lines): each one's `code`, translated `name`, `region`, `material`, `use` (supply, drain or any), `joint`, `pressure`, `standard`, its `sizes` (labels) and its number of `fittings`. With `series`, that series alone, with its `pipes` and `fittings` rows in millimeters.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `series` | string | optional | A built-in series' code (ignoring case): list its rows. |
+
+### `pipe_series_list`
+
+*query* — The project's pipe series: id, code, name, standard, material, use, joint, pressure, the size labels, the number of fittings and the pipe types that are sizes of it.
+
+No parameters.
+
+### `pipe_series_get`
+
+*query* — One pipe series of the project in the file form (lengths in millimeters: `pipes` with `de`, `e`, `di`; `fittings` with their sockets and laying lengths), plus its `id` and the pipe `types` that are sizes of it.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `series` | id or name | required | The series' id, code or name. |
+
+### `pipe_series_import`
+
+*edit* — Import a pipe series into the project: a built-in one by `code` (see `pipe_catalog`), or a series file (JSON, millimeters, the format `pipe_series_export` writes) by `path` or `text`. With `sizes`, also make the pipe types of those sizes, named `"{series} {size}"`: a type of that row is reused, and a free pipe type of that name becomes the row. One undo step; returns the `series` id and the types `created` and `linked`.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `code` | string | optional | A built-in series' code (or give `path` or `text`). |
+| `on_clash` | JSON | optional | When the project has a series of the same code: `skip` (default), `replace` or `rename`. |
+| `path` | string | optional | Path of a series file. |
+| `sizes` | [string, …] | optional | Sizes to make pipe types of: labels of the series' rows, or `["all"]` (default: none). |
+| `text` | string | optional | A series file's text. |
+
+### `pipe_series_export`
+
+*file* — Write a project pipe series as a series file (JSON, millimeters): to `path` when given; the `text` is returned either way.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `series` | id or name | required | The series' id, code or name. |
+| `path` | string | optional | Path of the file to write. |
+
+### `pipe_series_delete`
+
+*edit* — Delete a pipe series from the project. Refused while pipe types are sizes of it, unless `detach`: they then become free types keeping their outside and inside diameters. One undo step.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `series` | id or name | required | The series' id, code or name. |
+| `detach` | boolean | optional | Turn the pipe types of the series into free types instead of refusing. |
+
+### `pipe_type_create`
+
+*edit* — Make a pipe type that is a size of a pipe series: `series` is a project series (id, code or name) or a built-in code, which is then imported in the same undo step. The type is named `name` (default `"{series} {size}"`, numbered when taken) and its outside diameter is the row's. Returns the type's `id` and the `series` id.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `series` | id or name | required | A project series' id, code or name, or a built-in series' code. |
+| `size` | string | required | The size: a row's label (`25 mm`, `DN 100`, `d63`, `3/4"`…). |
+| `material` | id or name | optional | Material name or index (default: another pipe type's). |
+| `name` | string | optional | The type's name (default: the series' name and the size). |
 
 ## Modifying elements
 
@@ -1881,9 +2158,17 @@ No parameters.
 | `facing` | boolean | optional | Flip to the other side of the wall. |
 | `hand` | boolean | optional | Flip the hinge to the other jamb. |
 
+### `wall_flip`
+
+*edit* — Flip walls: swap their exterior and interior sides, their location line staying where it is (the Space key on selected walls). The wall is walked the other way: its layers mirror about the location line (a wall located by a finish face keeps that face on the line, its body goes to the other side); arcs keep their circle and splines their curve; its doors, windows and niches stay in place facing the same way; its profile and curtain grid stay in place along it (a curtain grid its type lays out from one end becomes the wall's own lines); its reinforcement stays on the faces looking the same way, its vertical bars at the same stations; dimensions keep their points. One undo step; pinned walls are left alone. A wall that cannot be flipped (an arc or spline too tight for its body on the other side) fails the command and nothing changes.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `walls` | [id, …] | required | Ids of the walls. |
+
 ### `elements_turn`
 
-*edit* — Turn elements a quarter: components and columns rotate 90° about their insertion point; doors and windows flip to the other side of their wall (the Space key on a selection). Others and pinned elements are left alone.
+*edit* — Turn elements a quarter: components and columns rotate 90° about their insertion point; doors and windows flip to the other side of their wall; walls swap their exterior and interior sides as `wall_flip` does, their doors, windows and niches going with them, selected or not (the Space key on a selection), in the same undo step. Others, pinned elements and walls that cannot be flipped (`not_flipped`) are left alone.
 
 | Parameter | Type | | Description |
 |---|---|---|---|
@@ -1928,6 +2213,36 @@ No parameters.
 | `detach` | boolean | optional | Take the tops off what they are attached to. |
 | `top` | integer | optional | The roof, ceiling or floor to attach the tops to. |
 
+### `wall_profile_set`
+
+*edit* — Give a wall an elevation profile: the outline of its face drawn in its own elevation plane, `u` meters along its location line from its start and `z` meters above its base (`[u, z]` points), so its base and top need not be level (a top following sloping ground, a stepped base, a gable, an arched top). The outline is one closed loop that does not cross itself and that every vertical line crosses at most twice (a bottom and a top line along the wall, vertical ends and steps allowed), with no holes, at most 100 m below and 1000 m above its base. It may stop short of the wall's ends or run on past them, at most 100 m (`u` below 0 or above the wall's length): the body runs along the wall's line as far as the outline does, and an end it stops short of or runs on past joins no other wall. Straight walls only, not curtain walls, framed walls or walls whose top is attached to a roof. The wall's body is the outline across its thickness; its height, length and top constraint stay its nominal box. Doors and windows that do not lie inside the outline cut nothing. When the wall's length changes the profile stays where it is along the wall, is cut at the wall's ends and follows an end it reached when the wall grows there; what runs on past an end goes with that end.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `wall` | integer | required | Wall id. |
+| `curves` | [JSON, …] | optional | The outline as curves in the wall's elevation frame (`[u, z]` coordinates; lines, arcs, splines, rectangles and polygons), kept so `sketch_get` gives them back. |
+| `points` | [[x, y], …] | optional | The outline as points `[[u, z], …]`, instead of `curves`. |
+
+### `wall_profile_slope`
+
+*edit* — Give a wall a base and a top running straight from one end to the other (an elevation profile, see `wall_profile_set`): heights above the wall's base at its start and at its end. The base defaults to 0 and the top to the wall's height at both ends, so `{"wall": 5, "top_end": 1.2}` slopes the top down to 1.2 m at the end (a wall along sloping ground).
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `wall` | integer | required | Wall id. |
+| `base_end` | number | optional | Height of the base at the wall's end, meters above its base (default 0). |
+| `base_start` | number | optional | Height of the base at the wall's start, meters above its base (default 0). |
+| `top_end` | number | optional | Height of the top at the wall's end, meters above its base (default: its height). |
+| `top_start` | number | optional | Height of the top at the wall's start, meters above its base (default: its height). |
+
+### `wall_profile_remove`
+
+*edit* — Take a wall's elevation profile off: its base and top are level again, at its base and its height.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `wall` | integer | required | Wall id. |
+
 ### `geometry_join`
 
 *edit* — Join the geometry of two elements that touch or overlap (walls, floors, ceilings, roofs, columns, beams, stairs, railings, components). Where they overlap, one cuts the other: structural columns and beams cut walls, floors, ceilings and roofs; floors, ceilings and roofs cut walls; walls cut architectural columns; between equals the first cuts the second. The shared volume is counted once, and plans and sections draw two elements cut in the same material as one piece.
@@ -1962,6 +2277,54 @@ No parameters.
 | Parameter | Type | | Description |
 |---|---|---|---|
 | `group` | integer | required | Group id (see `groups_list`, or `group` in `element_get`). |
+
+### `group_rename`
+
+*edit* — Rename a group. Names are unique and not empty.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `group` | id or name | required | Group id or name (see `groups_list`). |
+| `name` | string | required | The new name, unique among the project's groups. |
+
+### `group_add`
+
+*edit* — Add elements to a group. An element in another group moves into this one (a group left empty goes); elements already in it are ignored.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `group` | id or name | required | Group id or name (see `groups_list`). |
+| `ids` | [id, …] | required | The elements to add. |
+
+### `group_remove`
+
+*edit* — Take elements out of a group; a group left empty is deleted.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `group` | id or name | required | Group id or name (see `groups_list`). |
+| `ids` | [id, …] | required | The elements to take out, all members of the group. |
+
+### `group_delete`
+
+*edit* — Delete a group and its elements (pinned elements stay, ungrouped); with `elements: false`, only the group goes, as `group_ungroup` does.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `group` | id or name | required | Group id or name (see `groups_list`). |
+| `elements` | boolean | optional | Delete the group's elements too (default true). |
+
+### `group_place`
+
+*edit* — Place a copy of a group's elements as a new group, like a component: moved by `delta`, or with the group's base point (the low corner of its plan extents, see `groups_list`) at `position`; on `level` when given (as `elements_paste` does). The doors and windows of copied walls come along. The new group is named after the original with a number ("Kitchen 2") unless `name` is given, and remembers the group it was placed from (`source` in `groups_list`); the copies are not linked to it.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `group` | id or name | required | Group id or name (see `groups_list`). |
+| `delta` | [x, y] | optional | Displacement `[dx, dy]` of the copy, meters (or give `position`). |
+| `level` | id or name | optional | Level id or name to place the copy on (default: each element's own level). |
+| `name` | string | optional | The new group's name (default: the original's name and a number). |
+| `position` | [x, y] | optional | Where the copy's base point goes, `[x, y]` in meters (or give `delta`). |
 
 ### `trim_corner`
 
@@ -2004,7 +2367,7 @@ No parameters.
 
 ### `element_align`
 
-*edit* — Align an element onto a line of a reference element, in plan: the edge picked on the element (a wall's face, a column's side) moves onto the line picked on the reference (a face or side, or the location line of a grid or of an element picked without a point). When the two are not parallel the element first turns about the picked point of its edge. An arc wall moves onto the circle of a concentric arc wall (its radius changes). Alignment is in plan, so the elements may be on different levels (a column above onto the face of the column below).
+*edit* — Align an element onto a line of a reference element, in plan: the edge picked on the element (a wall's face, a column's side) moves onto the line picked on the reference (a face or side, or the location line of a grid or of an element picked without a point). When the two are not parallel the element first turns about the picked point of its edge. An arc wall moves onto the circle of a concentric arc wall (its radius changes). Alignment is in plan, so the elements may be on different levels (a column above onto the face of the column below). With `view` an elevation or a section, the picks are points of that view and the lines those drawn there: by vertical lines (a wall's face cut, a beam's side) the element moves across the view until its line lies on the reference's; by horizontal lines (a beam's underside, a wall's top) a wall's or column's top or bottom, whichever is picked, rises or drops onto the reference's line, and other elements move up or down whole.
 
 | Parameter | Type | | Description |
 |---|---|---|---|
@@ -2012,6 +2375,7 @@ No parameters.
 | `reference` | integer | required | Element whose line it moves onto. |
 | `pick` | [x, y] | optional | Plan point `[x, y]` near the edge of `id` that moves onto the reference line (the edge of its plan outline nearest to it). Without it a linear element moves its location line, and other elements their insertion point, onto the line. |
 | `reference_pick` | [x, y] | optional | Plan point `[x, y]` near the line of `reference` to align to (the edge of its plan outline nearest to it, such as a wall face). Without it the reference's location line is used, which a column or component does not have. |
+| `view` | id or name | optional | The view the picks were made in. An elevation or a section takes the picks as points of that view (both needed); a plan, or none, as plan points. |
 
 ### `element_move_end`
 
@@ -2035,7 +2399,7 @@ No parameters.
 
 ### `element_set`
 
-*edit* — Change an element: its level (doors and windows of a wall follow it), type (of the same category), mark, comments, and any of its `params` as `element_get` shows them (merged: only the fields given change, e.g. `{"height": 2.8}` for a wall or `{"shape": {"Gable": {"slope": 0.5, "ridge_deg": 0}}}` for a roof). The edit is refused if it would leave the model invalid.
+*edit* — Change an element: its level (doors and windows of a wall follow it), type (of the same category), mark, comments, and any of its `params` as `element_get` shows them (merged: only the fields given change, e.g. `{"height": 2.8}` for a wall or `{"shape": {"Gable": {"slope": 0.5, "ridge_deg": 0}}}` for a roof). The edit is refused if it would leave the model invalid, or if `params` names a field the element does not have.
 
 | Parameter | Type | | Description |
 |---|---|---|---|
@@ -2096,6 +2460,87 @@ No parameters.
 | `offset` | [x, y] | optional | Place the tag `[dx, dy]` meters from its default spot. |
 | `reset` | boolean | optional | Put the tag back in its default spot. |
 
+### `tag_type_create`
+
+*edit* — Create a tag type: what plans write by the elements of `target` and how. `style` changes the target's default style (the tags plans have always drawn), shaped like `params.style` in `type_get`: `lines` (up to 8 of `{text, size}`: text with `{Field}` placeholders, a schedule field by name such as `{Width}`, `{Height}` or `{Comments}`, or `{Mark}`, `{TypeName}`, `{Name}`, `{Number}`, `{Area}`, `{Section}`, `{Level}`, and for pipes, conduits and cable trays `{Systems}` (the systems' codes), `{Circuits}` (the codes in parentheses), `{DiameterMark}` (`Ø25`), `{SlopeMark}` (`i = 1 %`, sloped pipes) and `{TraySize}` (`300×100`); two spaces between words are kept; `{{` and `}}` write braces; size in paper mm), `symbol` (`None`, `Circle`, `Hexagon`, `Rectangle`, `RoundedRectangle`, `Ellipse`, `Diamond`, `Triangle`, `Underline`, or `{"Component": id}` of a detail component drawn at paper size, a component meter being 1000 paper mm, with its texts' fields filled in), `width` and `height` (paper mm; 0 fits the text plus `padding`), `pen` (mm), `color` and `text_color` ([r, g, b]), `fill` (a white box under the text), `leader` (`Auto`, `Always`, `Never`), `leader_end` (a leader symbol), `orientation` (`Horizontal`, `AlongHost`) and `crossed_when_unplaced`. A plan tags a target with its own choice (`view_set` `tag_types`), else the project's first tag type of it, else the default style; `type_set` changes a tag type.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `target` | string | required | What the type tags: `door`, `window`, `room`, `column`, `beam`, `foundation` (pad footings and pile caps), `pipe`, `conduit` or `cable_tray`. |
+| `name` | string | optional | Type name (default: the language's name for the target's tag). |
+| `style` | JSON | optional | Fields of the style to change from the target's default. |
+
+### `tag_set`
+
+*edit* — Adjust the tags of elements in a floor or ceiling plan, in one undo step: move them (`offset` from the default spot or `delta` from where they are, meters in plan), turn them (`rotation`, degrees counter-clockwise, instead of the style's orientation), tag them with another tag type of their target (`type`), hide them (`hidden`) or set when they get a leader to their element (`leader`: `auto`, when moved; `always`; `never`). `null` clears a field (`offset` back home); `reset` clears everything first. Each plan keeps its own adjustments. Grids take part too, in plans and in the elevations and sections that show them: `offset` and `delta` move a grid's end bubble (the top one in elevations and sections) and `start_offset` its start bubble (the bottom one), each with an elbow leader back to the line; `hidden` hides the bubbles (the line stays). Grids take no `rotation`, `type` or `leader`.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `ids` | [id, …] | required | Ids of the tagged elements (doors, windows, rooms, columns, beams, pad footings, pile caps, pipes, conduits and cable trays) or of grids. |
+| `view` | id or name | required | Plan id or name (or an elevation or a section, for grids only). |
+| `delta` | [x, y] | optional | Move the tags by `[dx, dy]` meters from where they are. |
+| `hidden` | boolean | optional | Hide the tags, or show them again. |
+| `leader` | string | optional | `auto`, `always` or `never` (`null`: as the style says). |
+| `offset` | [x, y] | optional | Place the tags `[dx, dy]` meters from their default spot (`null`: back there). |
+| `reset` | boolean | optional | Put the tags back as the plan draws them by default, before the other fields apply. |
+| `rotation` | number | optional | The tags' angle, degrees counter-clockwise (`null`: as their style orients them). |
+| `start_offset` | [x, y] | optional | Grids only: place the start bubble `[dx, dy]` meters (in the view's drawing coordinates) from where it sits (`null`: back there). |
+| `type` | id or name | optional | Tag type id or name, of the elements' target (`null`: the plan's for the target). |
+
+### `tag_get`
+
+*query* — The tag of an element in a floor or ceiling plan: the plan's adjustments (`placement`, see `tag_set`), the tag type it is drawn with (`type`: null when the project has no tag type of the target and the default style applies), its `target`, the `texts` its lines write (empty lines included), whether it is `drawn` (hidden tags and tags writing nothing are not), and, when drawn, its box (`center`, `half` its size along and across the tag, meters in plan, and `rotation`, degrees). For a grid (in a plan, an elevation or a section): its `placement`, the `ends` with a bubble and the `bubbles` drawn (`start`, `center`, `radius`).
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `id` | integer | required | Id of the tagged element or of a grid. |
+| `view` | id or name | required | Plan id or name (or an elevation or a section, for a grid). |
+
+### `fitting_tag_set`
+
+*edit* — Adjust the labels of fittings in a services floor plan (shown with `view_set` `fitting_tags`), in one undo step: move them (`offset` from their default spot or `delta` from where they are, meters in plan; a label moved off its fitting gets a leader to it), turn them (`rotation`), hide them (`hidden`) or set when they get a leader (`leader`: `auto`, `always`, `never`); `reset` clears everything first. Fittings are not elements: a fitting is named by its `key`, the ids of the runs meeting at it joined by `-` (`fitting_tags` lists them), and its label keeps its adjustments while those runs meet there (they go when one of the runs is deleted).
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `keys` | [string, …] | required | Keys of the fittings (`"12-15"`), of the plan's level and discipline. |
+| `view` | id or name | required | Services plan id or name. |
+| `delta` | [x, y] | optional | Move the labels by `[dx, dy]` meters from where they are. |
+| `hidden` | boolean | optional | Hide the labels, or show them again. |
+| `leader` | string | optional | `auto`, `always` or `never` (`null`: auto). |
+| `offset` | [x, y] | optional | Place the labels `[dx, dy]` meters from their default spot (`null`: back there). |
+| `reset` | boolean | optional | Put the labels back as the plan draws them by default, before the other fields apply. |
+| `rotation` | number | optional | The labels' angle, degrees counter-clockwise (`null`: level). |
+
+### `fitting_tags`
+
+*query* — The fittings of a services floor plan (its level's fittings of its discipline) and their labels: each fitting's `key` (the runs meeting there, as `fitting_tag_set` takes it), `runs`, `kind`, `point`, the label's `texts` (the catalog pieces' names, else the kind and sizes; a `missing` fitting adds why), the plan's `placement`, and whether the label is `drawn` (the plan's `fitting_tags` is on and it is not hidden) with its box (`center`, `half`, `rotation` degrees).
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `view` | id or name | required | Services plan id or name. |
+
+### `view_mark_type_create`
+
+*edit* — Create a view mark type: how plans mark sections (`kind: "section"`) or elevations (`"elevation"`). `style` changes the kind's default style (the marks plans have always drawn), shaped like `params.style` in `type_get`: `head` (diameter, paper mm; 0 draws it 0.5 m across in the model, as elevation markers always were), `symbol` (`Circle`, `Hexagon`, `Rectangle`, `RoundedRectangle`, `Ellipse`, `Diamond`, `Triangle`, `Underline`, `None`, or `{"Component": id}` of a detail component drawn at paper size, a component meter being 1000 paper mm, its texts' fields filled in), `split` (a line across the head), `top`, `bottom` (the texts in the head's halves) and `label` (beside it), each `{text, size}` with `{Number}` (the drawing's number on its sheet, else a dash), `{Sheet}` (its sheet's number, else a dash), `{Name}` and `{Letter}` (the last word of the name), `arrow` (`Filled`, `Narrow`, `Open`, `None`), `heads` (the ends of a section line with a head: `End`, `Start`, `Both`, `None`), `line_weight` (mm), `color` and `arrow_color` ([r, g, b]). A section or an elevation is marked with its own type (`view_set` `mark_type`), else the project's first of its kind, else the default style; `type_set` changes a mark type.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `kind` | string | required | What the type marks: `section` or `elevation`. |
+| `name` | string | optional | Type name (default: the language's name for the kind's mark). |
+| `style` | JSON | optional | Fields of the style to change from the kind's default. |
+
+### `mark_move`
+
+*edit* — Move the marker of an elevation in a floor plan: by `delta` from where it is, to `offset` from where it sits by default (outside the model, looking at it), or back there with `reset`. Each plan keeps its own positions, in one undo step.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `plan` | id or name | required | Floor plan id or name. |
+| `view` | id or name | required | The elevation view (id or name) whose marker moves. |
+| `delta` | [x, y] | optional | Move by `[dx, dy]` meters in plan. |
+| `offset` | [x, y] | optional | Place the marker `[dx, dy]` meters from where it sits by default. |
+| `reset` | boolean | optional | Put the marker back where it sits by default. |
+
 ### `dimension_chain_create`
 
 *edit* — Place a chain of dimensions on one dimension line (continuous dimensioning): one dimension from each point to the next, all measured along the same direction and drawn on the same line, in one undo step. Points are in the view's drawing coordinates, as for `dimension_create`, and each end follows the element (or level line) it lies on. In an aligned chain, segments along the direction are aligned dimensions and the others measure along that direction.
@@ -2132,6 +2577,15 @@ No parameters.
 | `id` | integer | required | Dimension element id. |
 | `value` | number | required | New value: meters, or degrees for angular dimensions. |
 
+### `dimension_lock`
+
+*edit* — Lock or unlock dimensions (#447). A locked dimension keeps its value: moving the element at one of its ends moves the element at the other along it, in the same undo step (and so on along a chain of locked dimensions); an edit that would still change it, such as moving both ends apart or one end of a dimension whose other element is pinned, is refused. Only linear and aligned dimensions in plans whose two ends follow elements can be locked; `dimension_set_value` gives a locked dimension its new value. One undo step.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `ids` | [id, …] | required | Dimension element ids. |
+| `locked` | boolean | optional | Lock (`true`, the default) or unlock (`false`). |
+
 ### `text_create`
 
 *edit* — Place a text note in a 2D view (points in the view's drawing coordinates, as for dimensions). Without `width` it is single-line text (only line breaks in `text` break it); with `width` (paper millimeters) it is multiline text wrapped to that width. Leaders point from the text to what it describes, each with one segment or two (with an `elbow`).
@@ -2148,13 +2602,27 @@ No parameters.
 
 ### `detail_line_create`
 
-*edit* — Draw detail lines in a 2D view (plan, ceiling plan, elevation, section, legend or drafting view): lines, arcs, circles and ellipses in the view's drawing coordinates (meters, as for dimensions and text notes), shown only in that view, on top of the model. Each curve becomes one element (a polyline is its segments; rectangles and polygons their sides), all in one undo step. Detail lines are left out of 3D views and IFC export; DXF export puts them on a layer named after their style.
+*edit* — Draw detail lines in a 2D view (plan, ceiling plan, elevation, section, legend or drafting view): lines, arcs, circles and ellipses in the view's drawing coordinates (meters, as for dimensions and text notes), shown only in that view, on top of the model. Each curve becomes one element (a polyline is its segments; rectangles and polygons their sides), all in one undo step. A `radius` rounds the corners between joined straight lines and an `offset` moves each chain sideways, as for `walls_create` (ellipses then become splines). Detail lines are left out of 3D views and IFC export; DXF export puts them on a layer named after their style.
 
 | Parameter | Type | | Description |
 |---|---|---|---|
 | `curves` | [JSON, …] | required | The curves to draw, as for sketches (`line`, `arc`, `circle`, `ellipse`, `rectangle`, `polygon`). |
 | `view` | id or name | required | View id or name. |
+| `offset` | number | optional | How far the lines lie from the curves given, meters: to the left of an open chain, outside a closed one, negative the other way (default 0). |
+| `radius` | number | optional | Radius in meters of the arcs that round the corners between joined straight lines (default 0: sharp corners). |
 | `style` | string | optional | Line style: thin (default), medium, wide, hidden, dashed, center or dotted, or the name of one of the project's line styles (`line_styles_list`). |
+
+### `detail_line_fillet`
+
+*edit* — Round the corner between two straight detail lines of one view with an arc of `radius`: both are trimmed or extended to meet (keeping the part each pick point is on, as `trim_corner` does), then cut back to where an arc of `radius` tangent to both leaves them, and the arc, a detail line in the style of the first, fills the gap. One undo step; returns the arc.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `a` | integer | required | First detail line id. |
+| `b` | integer | required | Second detail line id. |
+| `pick_a` | [x, y] | required | A point on the part of `a` to keep. |
+| `pick_b` | [x, y] | required | A point on the part of `b` to keep. |
+| `radius` | number | required | Radius of the arc, meters. |
 
 ### `detail_component_create`
 
@@ -2355,7 +2823,7 @@ No parameters.
 
 ### `type_set`
 
-*edit* — Change a type: its name, its parameters (`params`, merged into what `type_get` shows: layers, sizes, materials, a component's `def`…) and its identity data (`info`: type mark, description, manufacturer, cost…). A column or beam type takes `profile` (a structural profile's name or id; null is refused: these types always point to a profile), `profile_rotation_deg` and `profile_mirror`. `width`/`height` are the box of the turned profile; changing them alone re-points the type to a profile of that section, unturned and unmirrored. Changing a component's definition updates every type of that component, each keeping its own parameter values.
+*edit* — Change a type: its name, its parameters (`params`, merged into what `type_get` shows: layers, sizes, materials, a component's `def`…) and its identity data (`info`: type mark, description, manufacturer, cost…). A column or beam type takes `profile` (a structural profile's name or id; null is refused: these types always point to a profile), `profile_rotation_deg` and `profile_mirror`. `width`/`height` are the box of the turned profile; changing them alone re-points the type to a profile of that section, unturned and unmirrored. A pipe type takes `series` (a pipe series' code, name or id; null makes it a free type) and `size` (a row of the series), its diameter then following the row; a size the series lacks is refused (`unknown_size`). A wall type's `layers` (the whole list, exterior first) each take `material`, `thickness`, `function` and their own vertical extent: `base_offset` (meters from the wall's bottom: positive starts higher, negative runs below; within ±100 m; 0 when left out) and `height` (meters from the layer's own bottom, 0.001 to 1000, never past the wall's top; null or left out: up to the wall's top). Floors and roofs take neither. Changing a component's definition updates every type of that component, each keeping its own parameter values.
 
 | Parameter | Type | | Description |
 |---|---|---|---|
@@ -2491,7 +2959,7 @@ No parameters.
 
 ### `component_dimension_add`
 
-*edit* — Dimension two parallel reference planes in a view (`plan`, `front` or `side`, one that sees them edge-on). With `label`, a length parameter drives it: the second plane moves to the first plus the parameter (the parameter is created with the current distance when missing).
+*edit* — Dimension two parallel reference planes in a view (`plan`, `front` or `side`, one that sees them edge-on). With `label`, a length parameter drives it: the second plane moves to the first plus the parameter (the parameter is created with the current distance when missing). A `locked` one keeps its distance: the second plane follows the first.
 
 | Parameter | Type | | Description |
 |---|---|---|---|
@@ -2500,23 +2968,25 @@ No parameters.
 | `type` | id or name | required | A type of the component: id or name. |
 | `view` | string | required | `plan`, `front` or `side`. |
 | `label` | string | optional | Parameter that drives the distance. |
+| `locked` | boolean | optional | Keep the distance: the second plane follows the first. |
 | `place` | number | optional | Where the dimension line sits across the planes (meters, default 0). |
 
 ### `component_dimension_set`
 
-*edit* — Change a dimension between reference planes: label it with a parameter (`label`, created when missing), take its label off (`label: ""`, the planes stay), move its line (`place`) or give it a new `value` (the label's parameter for this type, or the moving plane's position).
+*edit* — Change a dimension between reference planes: label it with a parameter (`label`, created when missing), take its label off (`label: ""`, the planes stay), lock or unlock it (`locked`: a locked dimension keeps its distance, its moving plane following the other), move its line (`place`) or give it a new `value` (the label's parameter for this type, or the moving plane's position).
 
 | Parameter | Type | | Description |
 |---|---|---|---|
 | `index` | integer | required | The dimension's index (from `component_get`). |
 | `type` | id or name | required | A type of the component: id or name. |
 | `label` | string | optional | Parameter that drives it; empty to take the label off. |
+| `locked` | boolean | optional | Lock (`true`, at its distance) or unlock (`false`, the planes stay). |
 | `place` | number | optional | Where the dimension line sits across the planes. |
 | `value` | number | optional | New distance (meters). |
 
 ### `component_dimension_delete`
 
-*edit* — Remove a dimension between reference planes (the planes stay).
+*edit* — Remove a dimension between reference planes (the planes stay; a locked one's moving plane no longer follows).
 
 | Parameter | Type | | Description |
 |---|---|---|---|
@@ -2525,7 +2995,7 @@ No parameters.
 
 ### `component_equal_add`
 
-*edit* — Keep the plane `middle` halfway between the parallel planes `a` and `b` (an equality, EQ): its position becomes `(a + b) / 2`, so it follows whatever moves them. Shown in `view` (`plan`, `front` or `side`) as two equal dimensions.
+*edit* — Keep the plane `middle` halfway between the parallel planes `a` and `b` (an equality, EQ): its position becomes `(a + b) / 2`, so it follows whatever moves them. When the middle cannot move (an origin plane, or one a labeled or locked dimension sets), an outer plane moves instead: with a dimension between `a` and `b`, the plane it measures from goes half of it from the middle (a `Width` centered on `CenterX`), else one outer plane mirrors the other. Shown in `view` (`plan`, `front` or `side`) as two equal dimensions.
 
 | Parameter | Type | | Description |
 |---|---|---|---|
@@ -2588,7 +3058,7 @@ No parameters.
 
 ### `component_piece_delete`
 
-*edit* — Remove a piece of a component (a component keeps at least one).
+*edit* — Remove a piece of a component (it may be left with none while it is shaped).
 
 | Parameter | Type | | Description |
 |---|---|---|---|
@@ -2743,6 +3213,41 @@ No parameters.
 | Parameter | Type | | Description |
 |---|---|---|---|
 | `material` | id or name | required | A level, type, view or material: its numeric id or its name. |
+
+### `material_catalog`
+
+*query* — The built-in material libraries (the materials of a region or standard, such as Brazil's structural steels, reinforcing steels and concretes): each one's `code`, translated `name`, `region`, `standard` and number of `materials`. With `library`, that library alone, with its `sources` and its `materials` (name, class, color, description and physical values in SI units: kg/m³, W/(m·K), J/(kg·K), 1/K, MPa), each saying whether the project has a material of any of its names (`in_project`). A material's `name` is the one of `language` (its `main_name` when it has none), and `names` holds its translations.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `language` | string | optional | The language of the materials' names, a code such as `en` or `pt-BR` (default: the active language). |
+| `library` | string | optional | A built-in library's code (ignoring case): list its materials. |
+
+### `material_library_import`
+
+*edit* — Import materials from a library into the project: a built-in one by `library` (see `material_catalog`), or a library file (JSON, the format `material_library_export` writes) by `path` or `text`. `materials` picks some by name, in any of their languages (default: all). Materials are named in `language` when the library has their name in it. A material the project already has under any of its names is kept as it is. One undo step; returns the names `imported` and `kept`.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `language` | string | optional | The language to name them in, a code such as `en` or `pt-BR` (default: the active language). |
+| `library` | string | optional | A built-in library's code (or give `path` or `text`). |
+| `materials` | [string, …] | optional | The materials to import, by name (default: all of the library's). |
+| `path` | string | optional | Path of a library file. |
+| `text` | string | optional | A library file's text. |
+
+### `material_library_export`
+
+*file* — Write project materials as a library file (JSON, SI units) that `material_library_import` reads, for another project or another user: to `path` when given; the `text` is returned either way. `materials` picks them by name (default: all of the project's).
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `code` | string | required | The library's code, as importing projects see it. |
+| `name` | string | required | The library's name. |
+| `materials` | [string, …] | optional | The materials to write, by name (default: all of the project's). |
+| `path` | string | optional | Path of the file to write. |
+| `region` | string | optional | The region it is for: `brazil`, `europe`, `us`, or empty. |
+| `sources` | [string, …] | optional | The documents its values come from. |
+| `standard` | string | optional | The standards its values follow. |
 
 ### `fill_patterns_list`
 
@@ -3023,9 +3528,23 @@ No parameters.
 |---|---|---|---|
 | `level` | id or name | required | A level, type, view or material: its numeric id or its name. |
 
+### `level_head_set`
+
+*edit* — Adjust how an elevation or a section shows some levels, in one undo step: hide them in this view (`hidden`) or show them again, put their heads at the `end` of the line (the right, the default), at its `start`, at `both` ends or at `none`, and move a head up (or down, negative) from its line by an elbow (`elbow` for the end head, `start_elbow` for the start head, meters in the view; `0` puts it back on the line). `reset` puts the levels back as the view draws them by default before the other fields apply. Each view keeps its own settings; the category *Levels* of the view's graphics hides them all.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `levels` | [id or name, …] | required | The levels (ids or names). |
+| `view` | id or name | required | Elevation or section id or name. |
+| `elbow` | number | optional | How far the end head is moved up from the line, meters in the view (negative: down). |
+| `heads` | string | optional | Which ends carry a head: `end`, `start`, `both` or `none`. |
+| `hidden` | boolean | optional | Hide the levels in this view, or show them again. |
+| `reset` | boolean | optional | Put the levels back as the view draws them by default, before the other fields apply. |
+| `start_elbow` | number | optional | How far the start head is moved up from the line, meters in the view (negative: down). |
+
 ### `view_create`
 
-*edit* — Create a view. `kind` is `floor_plan` or `ceiling_plan` (with `level`), `section` (with `start`, `end` and optional `depth`), `elevation` (with `direction`: north, south, east or west), `structural_plan` (with `level`: a formwork plan of the structure, tagged), `plumbing_plan`, `electrical_plan`, `communications_plan` and `lightning_plan` (with `level`: the pipes, the conduits and devices, the structured cabling, or the lightning protection, over the architecture, tagged), `three_d`, `analytical` (a 3D view of the analytical model), `rebar` (a 3D view of the reinforcement), `legend` (all types), `drafting` (a 2D view independent of the model, showing only the text, dimensions and imported drawings placed in it; 1:10 by default), `schedule` (with `category`), `panel_diagram` (with `panel`: the single-line diagram and load schedule of a distribution board; default the only board) or `sheet` (A3, ANSI B in imperial projects, numbered after the others, with the first title block type).
+*edit* — Create a view. `kind` is `floor_plan` or `ceiling_plan` (with `level`), `section` (with `start`, `end` and optional `depth`), `elevation` (with `direction`: north, south, east or west), `structural_plan` (with `level`: a formwork plan of the structure, tagged), `plumbing_plan`, `electrical_plan`, `communications_plan` and `lightning_plan` (with `level`: the pipes, the conduits and devices, the structured cabling, or the lightning protection, over the architecture, tagged), `three_d`, `analytical` (a 3D view of the analytical model), `rebar` (a 3D view of the reinforcement), `legend` (all types), `drafting` (a 2D view independent of the model, showing only the text, dimensions and imported drawings placed in it; 1:10 by default), `schedule` (with `category`), `panel_diagram` (with `panel`: the single-line diagram and load schedule of a distribution board; default the only board) or `sheet` (with the paper and title block of the last sheet created and the next number in its numbering, `E-01` → `E-02`; the first sheet is A3, ANSI B in imperial projects, numbered `A101`, with the first title block type; `size`, `number` and `title_block` choose them).
 
 | Parameter | Type | | Description |
 |---|---|---|---|
@@ -3036,27 +3555,35 @@ No parameters.
 | `end` | [x, y] | optional | Sections: end of the cut line. |
 | `level` | id or name | optional | Plans: level id or name (default: the lowest). |
 | `name` | string | optional | View name (default: by kind). |
+| `number` | string | optional | Sheets: the sheet number, not used by another sheet (default: the next in the numbering of the last sheet created). |
 | `panel` | integer | optional | Distribution board element id, for a panel diagram. |
 | `scale` | integer or string | optional | Scale: the denominator (e.g. 50 for 1:50), or text such as `"1:50"` or an imperial label like `"1/4\" = 1'-0\""` (48). |
+| `size` | string or object | optional | Sheets: paper, `"A0"`…`"A4"`, `"ANSI A"`…`"ANSI E"`, `"ARCH A"`…`"ARCH E1"`, `"ARCH E"`, or `{width, height}` in millimeters (50 to 5000) (default: that of the last sheet created). |
 | `start` | [x, y] | optional | Sections: start of the cut line. |
+| `title_block` | id or name | optional | Sheets: the title block type (id or name), or `null` for none (default: that of the last sheet created). |
 
 ### `view_set`
 
-*edit* — Change a view: name, scale, phase and phase filter, and its `params` as `view_get` shows them (merged: cut height, section depth, legend types, schedule fields, sort, filter and totals, sheet number and size, viewport positions…), the crop, the sun and the render settings.
+*edit* — Change a view: name, scale, phase and phase filter, and its `params` as `view_get` shows them (merged: cut height, section depth, legend types, schedule fields, sort, filter and totals, sheet number and size, viewport positions…), the crop, the sun, the render settings and the shading.
 
 | Parameter | Type | | Description |
 |---|---|---|---|
 | `view` | id or name | required | A level, type, view or material: its numeric id or its name. |
 | `crop` | [[x, y], [x, y]] | optional | Crop rectangle: two opposite corners in the view's drawing coordinates (plans, sections and elevations draw nothing of the model outside it), or `null` to show everything. For a detail view this is its callout in the parent; for a drafting view a callout points to, it moves that callout. |
 | `detail` | string | optional | Detail level: `coarse` (layered elements cut as one plain region; component pieces set for it), `medium` or `fine`. |
+| `fitting_tags` | boolean | optional | Services floor plans: label each fitting of the plan's discipline with its catalog piece's name (else its kind and size; a fitting the catalog has no piece for in red, circled, with why). `fitting_tags` lists them and `fitting_tag_set` moves, turns or hides them. |
+| `mark_type` | id or name | optional | Sections and elevations: the view mark type (id or name, of the view's kind) their mark in plans is drawn with, or `null` for the project's first of the kind (see `view_mark_type_create`). |
 | `name` | string | optional | New name. A plan's name is its own: its level and the level's other plans keep theirs. |
-| `params` | JSON | optional | Fields of the view's parameters to change, shaped like `params` in `view_get`. |
+| `params` | JSON | optional | Fields of the view's parameters to change, shaped like `params` in `view_get`. A 3D view's `camera` takes `projection`: `Perspective` or `Orthographic` (parallel, seeing at its target the height the perspective sees there); its `home` is the camera the view cube's home goes back to (`null`: the default view, framing the model). |
 | `phase` | id or name | optional | Phase the view shows (id or name; plans, elevations, sections, 3D views, schedules). |
 | `phase_filter` | id or name | optional | Phase filter (id or name), or `null` for none (every status by category). |
+| `rebar` | boolean | optional | Show the reinforcement: in a floor plan, elevation or section, every bar within the view's range drawn over the model (bars the cut plane crosses as dots as wide as the bar, the rest as thin lines, up to the plan's level below or the section's depth); in a 3D view, its own reinforcement switch (its `rebar` parameter). |
 | `render` | JSON | optional | The view's photorealistic render settings (3D views only): the fields to change, shaped like `render` in `view_get` (`samples` 1 to 16384, `max_depth` 1 to 64, `width`/`height` 16 to 8192 pixels and at most 7680x4320 in all, `fov_deg` 10 to 120, `exposure` -10 to 10 stops, `tone_map` `Filmic` or `Standard` (or lowercase), `clamp` 0 (off) to 1000, `clay`, and `environment` with `sky_strength` and `sun_strength` 0 to 100, `ground_color` [r, g, b] and `ground_plane`); a view without settings starts from the defaults. `null` removes them. |
 | `scale` | integer or string | optional | Scale: the denominator (e.g. 100 for 1:100), or text such as `"1:100"` or an imperial label like `"1/8\" = 1'-0\""` (96). |
-| `sun` | object | optional | The view's sun (plans, ceiling plans, 3D views, elevations and sections): the fields to change, shaped like `sun` in `view_get` (a view without a sun starts from a still sun on 2026-06-21 at 10:00), `{"preset": name}` to take a preset, or `null` to remove it. |
-| `visual_style` | string | optional | Visual style: `wireframe` (every edge, no faces), `hidden_line` (white faces), `shaded`, `consistent_colors` (material colors, unlit), `textures` (appearance colors and surface patterns), or `default` (plans hidden line, other views shaded). |
+| `shading` | JSON | optional | How the view shades faces and casts shadows in the shaded, consistent colors and textures styles (plans, ceiling plans, 3D views, elevations and sections; not photorealistic renders): the fields to change, shaped like `shading` in `view_get`: `ambient`, the light of a face turned away from the light, 0.3 (dark grey) to 1 (no shading; default 0.6), and `shadow`, how dark cast shadows are, 0 (none) to 1 (black; default 0.55, a shaded shadow's grey being `1 - shadow`). |
+| `sun` | object | optional | The view's sun (plans, ceiling plans, 3D views, elevations and sections): the fields to change, shaped like `sun` in `view_get` (a view without a sun starts from a still sun on 2026-06-21 at 10:00), `{"preset": name}` to take a preset, or `null` to remove it. With `shadows`, the sun casts shadows in 3D views and, in the shaded, consistent colors and textures styles, in plans, elevations and sections (a floor plan from the whole model, a section from what lies beyond its line, neither onto what is indoors; ceiling plans draw none). |
+| `tag_types` | object | optional | Floor and ceiling plans: the tag type the plan tags each target with, by target (`door`, `window`, `room`, `column`, `beam`, `foundation`): a tag type id or name, or `null` to use the project's first tag type of the target. Targets left out keep theirs. |
+| `visual_style` | string | optional | Visual style: `wireframe` (every edge, no faces), `hidden_line` (white faces), `shaded` (white faces greyed by the light, with the sun's shadows), `consistent_colors` (material colors, unlit), `textures` (appearance colors and surface patterns), or `default` (plans hidden line, other views shaded). |
 
 ### `schedule_get`
 
@@ -3068,7 +3595,7 @@ No parameters.
 
 ### `schedule_set`
 
-*edit* — Change a schedule's definition; every part is optional and replaces the part it names, the others staying as they are. `fields` are the columns in order. `filters` keep the rows that pass every one: each compares a `field` with a `value` by `op` (`equals`, `not_equals`, `contains`, `not_contains`, `begins_with`, `not_begins_with`, `greater`, `greater_or_equal`, `less`, `less_or_equal`, `has_value`, `has_no_value`); numbers compare as numbers in SI units (lengths in meters), texts without case. `sorting` orders the rows by up to four levels, the first outermost; a level with `header`, `footer` or `blank_line` groups the rows alike in it under a heading, over a footer (the group's count and totals) or apart by a blank line. With `itemize` false, the elements alike in every sorting level share one row: values that differ among them read as varying and totaled columns add up (the `Count` field says how many). `columns` formats the columns of the fields named (`heading`, `align`: `Auto`, `Left`, `Center`, `Right`; `hidden`: a hidden field still sorts and filters; `total`: add the column up in footers and totals), `totals` shows or hides the totals row, and `appearance` is how the table is drawn on sheets and exports (`grid_lines`, `outline`, `show_title`, `show_headers`, and the `title_size`, `header_size` and `text_size` in millimeters). One undo step; returns the definition as `schedule_get` does.
+*edit* — Change a schedule's definition; every part is optional and replaces the part it names, the others staying as they are. `fields` are the columns in order. `filters` keep the rows that pass every one: each compares a `field` with a `value` by `op` (`equals`, `not_equals`, `contains`, `not_contains`, `begins_with`, `not_begins_with`, `greater`, `greater_or_equal`, `less`, `less_or_equal`, `has_value`, `has_no_value`); numbers compare as numbers in SI units (lengths and diameters in meters, slopes as rise over run), also when the column writes them otherwise (`Ø 12.5`), texts without case; a `value` may be a JSON number or a text. `sorting` orders the rows by up to four levels, the first outermost; a level with `header`, `footer` or `blank_line` groups the rows alike in it under a heading, over a footer (the group's count and totals) or apart by a blank line. With `itemize` false, the elements alike in every sorting level share one row (with no sorting, those alike in every column shown but `Count` and the totaled ones): values that differ among them read as varying and totaled columns add up (the `Count` field says how many). `columns` formats the columns of the fields named (`heading`, `align`: `Auto`, `Left`, `Center`, `Right`; `hidden`: a hidden field still sorts and filters; `total`: add the column up in footers and totals), `totals` shows or hides the totals row, and `appearance` is how the table is drawn on sheets and exports (`grid_lines`, `outline`, `show_title`, `show_headers`, and the `title_size`, `header_size` and `text_size` in millimeters). One undo step; returns the definition as `schedule_get` does.
 
 | Parameter | Type | | Description |
 |---|---|---|---|
@@ -3076,8 +3603,8 @@ No parameters.
 | `appearance` | JSON | optional | How the table looks on paper: a patch over `{grid_lines, outline, show_title, show_headers, title_size, header_size, text_size}`. |
 | `columns` | JSON | optional | Column formats, `[{"field": "Area", "heading": "Net area", "align": "Right", "total": true}, …]`: the fields named take the format given, the others keep theirs (`[]` clears every format). |
 | `fields` | [string, …] | optional | The fields shown, in order (names as `schedule_get` lists them in `available`). |
-| `filters` | JSON | optional | The filters, `[{"field": "Level", "op": "equals", "value": "Térreo"}, …]` (at most 8; `[]` for none). |
-| `itemize` | boolean | optional | One row per element (default true); false gathers the elements alike in every sorting level in one row. |
+| `filters` | JSON | optional | The filters, `[{"field": "Level", "op": "equals", "value": "Térreo"}, {"field": "Diameter", "op": "greater_or_equal", "value": 0.008}, …]` (at most 8; `[]` for none). |
+| `itemize` | boolean | optional | One row per element (default true); false gathers the elements alike in every sorting level in one row (with no sorting, those alike in every column shown but the count and the totaled ones). |
 | `sorting` | JSON | optional | The sorting levels, `[{"field": "Type", "header": true, "footer": true}, …]` (at most 4; `[]` for none). |
 | `totals` | boolean | optional | Show the totals row. |
 
@@ -3184,13 +3711,14 @@ No parameters.
 
 ### `sheet_place_view`
 
-*edit* — Place a view on a sheet at `center` (paper millimeters; default left of center). A view can be on only one sheet; sheets cannot be placed.
+*edit* — Place a view on a sheet at `center` (paper millimeters; default left of center). A view can be on only one sheet; sheets cannot be placed. With `move_from_sheet`, a view already on another sheet is moved here.
 
 | Parameter | Type | | Description |
 |---|---|---|---|
 | `sheet` | id or name | required | A level, type, view or material: its numeric id or its name. |
 | `view` | id or name | required | A level, type, view or material: its numeric id or its name. |
 | `center` | [x, y] | optional | Center of the viewport on the sheet, paper millimeters. |
+| `move_from_sheet` | boolean | optional | Move the view here when it is already on another sheet (one undo step), instead of refusing. |
 
 ### `sheet_remove_viewport`
 
@@ -3271,7 +3799,7 @@ No parameters.
 
 ### `view_graphics_get`
 
-*query* — The visibility/graphics of a view (or of a view template): every category's visibility and overrides, the applied filters in order, the element overrides and hidden elements, the view's template and what it controls, and what is temporarily hidden or isolated. Overrides are objects like `{"cut_lines": {"color": [255, 0, 0], "weight": 0.5, "pattern": "Dash"}, "projection_lines": {..}, "cut_fill": {"color": [..], "pattern": "Solid"}, "surface_fill": {..}, "halftone": true, "transparency": 0.5}` (absent attributes are not overridden).
+*query* — The visibility/graphics of a view (or of a view template): every category's visibility and overrides, the applied filters in order, the element overrides and hidden elements, the views whose marks it hides (`hidden_marks`, see `element_hide_in_view`), the view's template and what it controls, and what is temporarily hidden or isolated. Overrides are objects like `{"cut_lines": {"color": [255, 0, 0], "weight": 0.5, "pattern": "Dash"}, "projection_lines": {..}, "cut_fill": {"color": [..], "pattern": "Solid"}, "surface_fill": {..}, "halftone": true, "transparency": 0.5}` (absent attributes are not overridden). Walls also give `layers`, the cut lines of their layers by function (see `view_graphics_set`).
 
 | Parameter | Type | | Description |
 |---|---|---|---|
@@ -3280,13 +3808,14 @@ No parameters.
 
 ### `view_graphics_set`
 
-*edit* — Show or hide a category in a view (or view template) and change its graphic overrides: `overrides` is merged into the current ones (`null` resets one attribute; see `view_graphics_get`), `reset` clears them first. Refused when the view's template controls its categories.
+*edit* — Show or hide a category in a view (or view template) and change its graphic overrides: `overrides` is merged into the current ones (`null` resets one attribute; see `view_graphics_get`), `reset` clears them first; `layers` does the same for the cut lines of a wall's layers by their function, its subcategories. The marks a view draws of other views have categories too: `sectionmark` (sections in plans), `elevationmark` (elevation markers in plans) and `calloutmark` (callouts in their parent views); they only show or hide those marks (their overrides do not change them). Refused when the view's template controls its categories.
 
 | Parameter | Type | | Description |
 |---|---|---|---|
-| `category` | string | required | Category (`wall`, `door`, `room`, `dimension`…). |
+| `category` | string | required | Category (`wall`, `door`, `room`, `dimension`…, `sectionmark`, `elevationmark`, `calloutmark`). |
+| `layers` | JSON | optional | The cut lines of the category's layers by function (its subcategories; walls only), merged like `overrides`: `{"structure": {"weight": 0.7}, "finish": {"color": [128, 128, 128], "weight": 0.18}}`, with `substrate`, `insulation` and `membrane` too; a layer line takes them over the category's lines, under the element's own, filters and phase. |
 | `overrides` | JSON | optional | Overrides to merge. |
-| `reset` | boolean | optional | Clear the category's overrides before merging. |
+| `reset` | boolean | optional | Clear the category's overrides (and its layers' lines) before merging. |
 | `template` | id or name | optional | Or a view template id or name. |
 | `view` | id or name | optional | View id or name. |
 | `visible` | boolean | optional | Show (`true`) or hide (`false`) the category. |
@@ -3304,11 +3833,11 @@ No parameters.
 
 ### `element_hide_in_view`
 
-*edit* — Hide elements in one view (`hidden: false` shows them again). Hidden elements stay in the model and in other views.
+*edit* — Hide elements in one view (`hidden: false` shows them again). Hidden elements stay in the model and in other views. The id of a section, an elevation or a view with a callout hides the mark the view draws of it (a section's mark or an elevation's marker in a plan, a callout in its parent) in this view only; the result lists them in `hidden_marks`.
 
 | Parameter | Type | | Description |
 |---|---|---|---|
-| `ids` | [id, …] | required | Element ids. |
+| `ids` | [id, …] | required | Element ids, or ids of sections, elevations and callout views whose marks to hide. |
 | `view` | id or name | required | View id or name. |
 | `hidden` | boolean | optional | Hide (default) or unhide. |
 
@@ -3755,3 +4284,51 @@ No parameters.
 |---|---|---|---|
 | `graph` | string | required | The graph's uid. |
 | `elements` | [id, …] | optional | Ids of the elements to release (default: all of the graph's). |
+
+## Macros
+
+### `macro_check`
+
+*query* — Check a macro without running it: lines that are not steps, commands this session does not have, argument names a command refuses and required arguments left out, and `$step`/`$level` placeholders that cannot resolve. Returns the number of steps and the problems found, each with its line (from 1; null for the array format), its step (from 1) and its severity (`error`, or `warning` for what runs but is likely a mistake). Nothing runs.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `path` | string | optional | Path of a macro file, instead of `text`. |
+| `text` | string | optional | The macro itself: one `{"command": ..., "args": {...}}` object per line (`//` lines are comments), or a JSON array of them. |
+
+### `macro_format`
+
+*query* — Write a macro in its canonical form: one step per line, as compact JSON the way recorded macros are saved, with comments and blank lines kept where they are and lines that are not steps kept as they are. A macro in the array format becomes one step per line. Returns `{text}`.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `text` | string | required | The macro to format. |
+
+## Plugin data
+
+### `plugin_data_get`
+
+*query* — The JSON value a plugin keeps on an element or on the project, or `null` when it keeps none.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `plugin` | string | required | Plugin id (lowercase letters, digits and single underscores, starting with a letter; at most 32). |
+| `element` | integer | optional | Element id (default: the project's own data). |
+
+### `plugin_data_set`
+
+*edit* — Keep a JSON value for a plugin on an element or on the project, replacing what that plugin kept there (`data: null` removes it). Saved in the project file; one undo step.
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `data` | JSON | required | The value to keep (any JSON, at most 256 KiB as compact JSON text and nested at most 64 deep); `null` removes the plugin's data. |
+| `plugin` | string | required | Plugin id (lowercase letters, digits and single underscores, starting with a letter; at most 32). |
+| `element` | integer | optional | Element id (default: the project's own data). |
+
+### `plugin_data_list`
+
+*query* — Where a plugin keeps data: whether the project has some (`project`) and the ids of the elements that do (`elements`, ascending).
+
+| Parameter | Type | | Description |
+|---|---|---|---|
+| `plugin` | string | required | Plugin id (lowercase letters, digits and single underscores, starting with a letter; at most 32). |

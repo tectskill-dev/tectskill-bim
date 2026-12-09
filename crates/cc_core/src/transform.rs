@@ -86,15 +86,26 @@ impl Element {
             ElementKind::Wall(w) => {
                 p(&mut w.start);
                 p(&mut w.end);
+                // A spline wall's curve goes along, turned the other way under a mirror as its ends are.
+                if let Some(spline) = &mut w.spline {
+                    spline.map(|v| t.apply(v));
+                    if t.mirror {
+                        *spline = spline.reversed();
+                    }
+                }
                 // A mirror would put the exterior (left) face inside: walk the wall the other way.
                 if t.mirror {
                     std::mem::swap(&mut w.start, &mut w.end);
                     std::mem::swap(&mut w.join_start, &mut w.join_end);
                     let length = w.length();
                     w.curtain.reverse(length);
+                    // The profile runs from the new start: its far end comes first.
+                    if let Some(profile) = &mut w.profile {
+                        *profile = profile.reversed(length);
+                    }
                 }
             }
-            ElementKind::Door(h) | ElementKind::Window(h) | ElementKind::Niche(h) => {
+            ElementKind::Door(h) | ElementKind::Window(h) | ElementKind::Niche(h) | ElementKind::WallOpening(h) => {
                 if t.mirror {
                     h.flip_hand = !h.flip_hand;
                 }
@@ -224,6 +235,10 @@ impl Element {
                 }
             }
             ElementKind::Shaft(s) => s.outline.iter_mut().for_each(p),
+            ElementKind::InteriorMarker(m) => {
+                p(&mut m.position);
+                m.rotation_deg = t.apply_angle_deg(m.rotation_deg);
+            }
             ElementKind::SteelBuilding(b) => b.transform(t),
             ElementKind::Truss(tr) => tr.transform(t),
             ElementKind::Bracing(b) => b.transform(t),
@@ -240,9 +255,11 @@ impl Element {
             }
             ElementKind::Sweep(s) => {
                 s.path.iter_mut().for_each(p);
-                // A mirror keeps the profile on the same side of the wall it follows.
+                // A mirror keeps the profile on the same side of the wall it follows,
+                // and turns the arcs the other way between their mirrored ends.
                 if t.mirror {
                     s.flip = !s.flip;
+                    s.bulges.iter_mut().for_each(|b| *b = -*b);
                 }
             }
             ElementKind::Railing(r) => {
@@ -462,7 +479,7 @@ impl crate::Project {
     fn accepts(&self, e: &Element, set: &[Element]) -> bool {
         let type_ok = self.element_type(e.type_id).is_some_and(|t| t.category() == e.category());
         let other_ok = match &e.kind {
-            ElementKind::Door(h) | ElementKind::Window(h) | ElementKind::Niche(h) => set
+            ElementKind::Door(h) | ElementKind::Window(h) | ElementKind::Niche(h) | ElementKind::WallOpening(h) => set
                 .iter()
                 .find(|w| w.id == h.host)
                 .or_else(|| self.element(h.host))
@@ -548,6 +565,13 @@ impl crate::EditCtx<'_> {
                 let Some(ElementKind::Pad(p)) = self.element_mut(*id).map(|e| &mut e.kind) else { continue };
                 if let Some(n) = remap.get(&p.host) {
                     p.host = *n;
+                }
+            }
+            // Copied roofs join the copies of the roofs they joined, else the roof they joined.
+            for id in &created[first..] {
+                let Some(ElementKind::Roof(r)) = self.element_mut(*id).map(|e| &mut e.kind) else { continue };
+                if let Some(n) = r.join_to.and_then(|to| remap.get(&to)) {
+                    r.join_to = Some(*n);
                 }
             }
             // Copied piles belong to the copies of their caps; copied alone, they are free.

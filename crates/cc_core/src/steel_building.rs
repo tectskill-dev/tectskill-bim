@@ -380,6 +380,7 @@ impl SteelBuilding {
                     height: self.eave_height + rafter_depth,
                     top: WallTop::Unconnected,
                     structural: true,
+                    base_support: Default::default(),
                 };
                 out.push(RoleKind::Column, k, i, self.column_type, ElementKind::Column(column));
             }
@@ -505,6 +506,7 @@ pub(crate) mod tests {
             phase_demolished: None,
             design_option: None,
             paints: Vec::new(),
+            plugin_data: Default::default(),
         }
     }
 

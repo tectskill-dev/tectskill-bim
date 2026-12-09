@@ -104,6 +104,9 @@ pub struct Project {
     /// Named structural profiles (tracked as settings).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub profiles: BTreeMap<crate::ProfileId, crate::structural_profile::ProfileDef>,
+    /// Pipe series (see [`crate::pipe_series`]; tracked as settings).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pipe_series: BTreeMap<crate::PipeSeriesId, crate::PipeSeries>,
     /// Design option sets (see [`crate::design_option`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub option_sets: Vec<crate::OptionSet>,
@@ -116,6 +119,10 @@ pub struct Project {
     /// Named sun settings views can take (see [`crate::sun`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sun_presets: Vec<crate::sun::SunPreset>,
+    /// Data plugins keep on the project, by plugin id (see
+    /// [`crate::plugin_data`]; tracked as settings).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub plugin_data: crate::plugin_data::PluginData,
     /// The design option new elements go into and views without a choice of
     /// their own show for its set: session state, not saved nor undone (set
     /// through [`crate::Document::set_active_option`]).
@@ -125,11 +132,23 @@ pub struct Project {
 }
 
 /// Elements kept together: selecting one selects them all. An element
-/// belongs to one group at most.
+/// belongs to one group at most; names are unique (the commands that name
+/// groups refuse a taken one) and a group is never empty.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Group {
     pub name: String,
     pub members: std::collections::BTreeSet<ElementId>,
+    /// The group this one was placed as a copy of (the first of a chain:
+    /// a copy of a copy names the original), while that group exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<crate::GroupId>,
+}
+
+impl Group {
+    /// A group of `members` named `name`, placed from no other group.
+    pub fn new(name: String, members: std::collections::BTreeSet<ElementId>) -> Self {
+        Self { name, members, source: None }
+    }
 }
 
 impl Project {
@@ -156,10 +175,12 @@ impl Project {
             line_styles: BTreeMap::new(),
             fill_patterns: BTreeMap::new(),
             profiles: BTreeMap::new(),
+            pipe_series: BTreeMap::new(),
             option_sets: Vec::new(),
             browser: Default::default(),
             bar_marking: Default::default(),
             sun_presets: Vec::new(),
+            plugin_data: BTreeMap::new(),
             active_option: None,
             next_id: 1,
         }
@@ -247,8 +268,18 @@ impl Project {
         })
         .collect();
 
-        let layer = |m: &str, t: f64| Layer { material: m.into(), thickness: t, function: LayerFunction::Structure };
-        let finish = |m: &str, t: f64| Layer { material: m.into(), thickness: t, function: LayerFunction::Finish };
+        let layer = |m: &str, t: f64| Layer {
+            material: m.into(),
+            thickness: t,
+            function: LayerFunction::Structure,
+            ..Default::default()
+        };
+        let finish = |m: &str, t: f64| Layer {
+            material: m.into(),
+            thickness: t,
+            function: LayerFunction::Finish,
+            ..Default::default()
+        };
         let names = crate::openings::OpeningNames::new(&n);
         let door = |w: f64, h: f64, m: &str| TypeData::Component {
             component: names.door.clone(),
@@ -268,7 +299,7 @@ impl Project {
                 layer(&n("tpl-mat-masonry"), core),
                 finish(&n("tpl-mat-plaster"), plaster),
             ];
-            (n(key), TypeData::Wall { layers, function: WallFunction::Exterior, curtain: None })
+            (n(key), TypeData::Wall { layers, function: WallFunction::Exterior, curtain: None, structural: false })
         };
         let column = |key: &str, section: ColumnSection, material: &str| {
             let material = n(material);
@@ -301,6 +332,7 @@ impl Project {
                     layers: vec![layer(&n("tpl-mat-gypsum"), partition_thickness)],
                     function: WallFunction::Interior,
                     curtain: None,
+                    structural: false,
                 },
             ),
         ];
@@ -353,8 +385,8 @@ impl Project {
             ),
             beam(beam_i, (i_width, i_height), SectionShape::I { web: i_web, flange: i_flange }, "tpl-mat-steel"),
         ]);
-        for (key, diameter) in s.rebars {
-            types.push((n(key), TypeData::rebar(diameter, n("tpl-mat-steel"))));
+        for (key, diameter, grade) in s.rebars {
+            types.push((n(key), TypeData::graded_rebar(diameter, n("tpl-mat-steel"), grade)));
         }
         let kinds = [FoundationKind::Pad, FoundationKind::Strip, FoundationKind::Slab];
         for ((key, width, length, thickness), kind) in s.footings.into_iter().zip(kinds) {
@@ -380,15 +412,15 @@ impl Project {
             ),
             (n(railing), TypeData::Railing { height: railing_height, post_spacing, material: n("tpl-mat-wood") }),
         ]);
-        for (key, diameter) in s.pipes {
-            types.push((n(key), TypeData::Pipe { diameter, material: n("tpl-mat-pvc") }));
+        for (key, diameter, _, _) in s.pipes {
+            types.push((n(key), TypeData::pipe(diameter, n("tpl-mat-pvc"))));
         }
         for (key, diameter) in s.conduits {
             types.push((n(key), TypeData::Conduit { diameter, material: n("tpl-mat-pvc") }));
         }
         types.extend([
             (n("tpl-type-room"), TypeData::Room {}),
-            (n(s.grid.0), TypeData::Grid { bubble: s.grid.1 }),
+            (n(s.grid.0), TypeData::Grid { bubble: s.grid.1, style: Default::default() }),
             (n(s.dimension.0), TypeData::Dimension { text_size: s.dimension.1, style: DimensionStyle::of(system) }),
         ]);
         for (key, size) in s.texts {
@@ -428,7 +460,7 @@ impl Project {
             &mut p,
             "{3D}",
             model_scale,
-            ViewKind::ThreeD { camera: CameraState::default(), analytical: false, rebar: false },
+            ViewKind::ThreeD { camera: CameraState::default(), home: None, analytical: false, rebar: false },
         );
         for (name, direction) in [
             (&n("tpl-elev-north"), Direction::North),
@@ -470,7 +502,63 @@ impl Project {
         p.ensure_uids();
         // Last, so the ids of everything above stay as they were.
         p.convert_sections_to_profiles(&n);
+        // Tag and view mark types, after everything else for the same reason.
+        p.ensure_tag_types_of(&crate::tag::TagTarget::IN_TEMPLATE, &n);
+        p.ensure_mark_types(&n);
+        // The pipe types are sizes of built-in series, copied in.
+        p.link_template_pipes(system, &|key| vec![n(key)]);
+        // The niche type (issue #304), last so the ids above stay as they were.
+        p.add_template_niche(&names, &n);
+        // The concrete wall types (issue #366), last for the same reason.
+        p.add_template_concrete_walls(&s.concrete_walls, &n);
+        // One more bar type (issue #437), last for the same reason.
+        let (key, diameter, grade) = s.extra_rebar;
+        let id = ElementTypeId(p.alloc_id());
+        let data = TypeData::graded_rebar(diameter, n("tpl-mat-steel"), grade);
+        p.types
+            .insert(id, ElementType { id, name: n(key), data, info: Default::default(), uid: crate::Uid::generate() });
         p
+    }
+
+    /// The template's reinforced concrete wall types: one structure layer of
+    /// the template's concrete, made structural (walls drawn with them take
+    /// reinforcement without being told), shown in its legend.
+    fn add_template_concrete_walls(&mut self, walls: &[crate::template_spec::Sized1; 3], n: &dyn Fn(&str) -> String) {
+        let concrete = n("tpl-mat-concrete");
+        let mut added = Vec::new();
+        for (key, thickness) in walls.iter().copied() {
+            let layer = Layer {
+                material: concrete.clone(),
+                thickness,
+                function: LayerFunction::Structure,
+                ..Default::default()
+            };
+            let data = TypeData::Wall {
+                layers: vec![layer],
+                function: WallFunction::Exterior,
+                curtain: None,
+                structural: true,
+            };
+            let id = ElementTypeId(self.alloc_id());
+            let uid = crate::Uid::generate();
+            self.types.insert(id, ElementType { id, name: n(key), data, info: Default::default(), uid });
+            added.push(id);
+        }
+        for view in self.views.values_mut() {
+            if let ViewKind::Legend { types } = &mut view.kind {
+                types.extend(added.iter().copied());
+            }
+        }
+    }
+
+    /// The template's niche type, sized by [`crate::Defaults::niche`].
+    fn add_template_niche(&mut self, names: &crate::openings::OpeningNames, n: &dyn Fn(&str) -> String) {
+        let (key, [width, height, depth, sill]) = self.defaults().niche;
+        let def = crate::openings::niche_def(names, (width, height, depth, sill));
+        let data = TypeData::Component { component: names.niche.clone(), def };
+        let id = ElementTypeId(self.alloc_id());
+        let uid = crate::Uid::generate();
+        self.types.insert(id, ElementType { id, name: n(key), data, info: Default::default(), uid });
     }
 
     /// The template's French doors (glazed, from the floor), of one leaf
@@ -596,7 +684,7 @@ impl Project {
                 TypeData::Railing { height: railing_height, post_spacing, material: n("tpl-mat-wood") },
             ),
             (Category::Room, "tpl-type-room", TypeData::Room {}),
-            (Category::Grid, s.grid.0, TypeData::Grid { bubble: s.grid.1 }),
+            (Category::Grid, s.grid.0, TypeData::Grid { bubble: s.grid.1, style: Default::default() }),
             (
                 Category::Dimension,
                 s.dimension.0,
@@ -641,9 +729,9 @@ impl Project {
                 crate::material::template_properties(&mut m, crate::material::MaterialClass::Metal);
                 self.materials.push(m);
             }
-            for (key, diameter) in s.rebars {
+            for (key, diameter, grade) in s.rebars.into_iter().chain([s.extra_rebar]) {
                 let id = ElementTypeId(self.alloc_id());
-                let data = TypeData::rebar(diameter, steel.clone());
+                let data = TypeData::graded_rebar(diameter, steel.clone(), grade);
                 self.types.insert(
                     id,
                     ElementType { id, name: n(key), data, info: Default::default(), uid: crate::Uid::generate() },
@@ -660,14 +748,15 @@ impl Project {
                 self.materials.push(m);
             }
             // Two supply pipes and two drain pipes.
-            for (key, diameter) in [0, 1, 4, 6].into_iter().filter_map(|i| s.pipes.get(i).copied()) {
+            for (key, diameter, _, _) in [0, 1, 4, 6].into_iter().filter_map(|i| s.pipes.get(i).copied()) {
                 let id = ElementTypeId(self.alloc_id());
-                let data = TypeData::Pipe { diameter, material: pvc.clone() };
+                let data = TypeData::pipe(diameter, pvc.clone());
                 self.types.insert(
                     id,
                     ElementType { id, name: n(key), data, info: Default::default(), uid: crate::Uid::generate() },
                 );
             }
+            self.link_template_pipes(s.system, &|key| vec![n(key)]);
             // Projects without the library get all of it below.
             if self.default_type(Category::Component).is_some() {
                 for (component, name, def) in s.sized_library(&n, crate::component::mep_library(&n)) {
@@ -853,6 +942,19 @@ impl Project {
         (base, top.max(base + 0.01))
     }
 
+    /// Bottom and top elevation of a floor slab: its top at its level plus its
+    /// offset, its bottom its type's thickness below.
+    pub fn floor_span(&self, element: &Element, floor: &crate::Floor) -> (f64, f64) {
+        let top = self.level_elevation(element.level) + floor.height_offset;
+        (top - self.thickness_of(element).max(0.0), top)
+    }
+
+    /// The level directly below `id`, if any.
+    pub fn level_below(&self, id: LevelId) -> Option<&Level> {
+        let elevation = self.level_elevation(id);
+        self.levels.iter().filter(|l| l.elevation < elevation - 1e-9).max_by(|a, b| a.elevation.total_cmp(&b.elevation))
+    }
+
     /// Base and top elevation of a stair (the top at least one riser above).
     pub fn stair_span(&self, element: &Element, stair: &crate::Stair) -> (f64, f64) {
         let base = self.level_elevation(element.level) + stair.base_offset;
@@ -905,13 +1007,16 @@ impl Project {
     /// Length of a wall's body centerline (the location line's length for
     /// straight walls; arc walls measure along the centerline arc).
     pub fn wall_length(&self, element: &Element, wall: &crate::Wall) -> f64 {
+        if wall.spline.is_some() {
+            return self.wall_path(element, wall).map_or(0.0, |p| p.length());
+        }
         let (start, end) = self.wall_axis(element, wall);
         crate::Wall { start, end, ..wall.clone() }.length()
     }
 
     /// Position of a wall's location line across the wall, measured from the
     /// centerline towards the exterior (left) face.
-    fn wall_line_offset(&self, element: &Element, wall: &crate::Wall) -> f64 {
+    pub(crate) fn wall_line_offset(&self, element: &Element, wall: &crate::Wall) -> f64 {
         self.element_type(element.type_id).map_or(0.0, |ty| ty.location_offset(wall.location_line))
     }
 
@@ -992,7 +1097,9 @@ impl Project {
             browser,
             bar_marking,
             profiles,
+            pipe_series,
             sun_presets,
+            plugin_data,
             active_option,
             next_id,
         } = self;
@@ -1020,7 +1127,9 @@ impl Project {
             browser: browser.clone(),
             bar_marking: bar_marking.clone(),
             profiles: profiles.clone(),
+            pipe_series: pipe_series.clone(),
             sun_presets: sun_presets.clone(),
+            plugin_data: plugin_data.clone(),
             active_option: *active_option,
             next_id: *next_id,
         }
@@ -1047,6 +1156,7 @@ impl Project {
         let line_styles = self.line_styles.keys().map(|k| k.0);
         let fill_patterns = self.fill_patterns.keys().map(|k| k.0);
         let profiles = self.profiles.keys().map(|k| k.0);
+        let pipe_series = self.pipe_series.keys().map(|k| k.0);
         let option_sets = self.option_sets.iter().map(|s| s.id.0);
         let options = self.option_sets.iter().flat_map(|s| s.options.iter().map(|o| o.id.0));
         let schemes = self.browser.schemes.iter().map(|s| s.id.0);
@@ -1063,6 +1173,7 @@ impl Project {
             .chain(line_styles)
             .chain(fill_patterns)
             .chain(profiles)
+            .chain(pipe_series)
             .chain(option_sets)
             .chain(options)
             .chain(schemes)
@@ -1110,6 +1221,12 @@ impl Project {
         self.groups.iter().find(|(_, g)| g.members.contains(&id)).map(|(gid, _)| *gid)
     }
 
+    /// The group named `name` (trimmed).
+    pub fn group_named(&self, name: &str) -> Option<crate::GroupId> {
+        let name = name.trim();
+        self.groups.iter().find(|(_, g)| g.name == name).map(|(id, _)| *id)
+    }
+
     /// `ids` plus every member of the groups they belong to.
     pub fn with_groups(&self, ids: impl IntoIterator<Item = ElementId>) -> std::collections::BTreeSet<ElementId> {
         let mut out = std::collections::BTreeSet::new();
@@ -1127,6 +1244,108 @@ impl Project {
     /// Elements whose geometry is joined with `id`.
     pub fn joined_with(&self, id: ElementId) -> impl Iterator<Item = ElementId> + '_ {
         self.joins.iter().filter_map(move |&(a, b)| (a == id).then_some(b).or((b == id).then_some(a)))
+    }
+
+    /// The roof that roof `id` is joined to ([`crate::Roof::join_to`]), when
+    /// `id` is a roof joined to one.
+    pub fn roof_join_target(&self, id: ElementId) -> Option<ElementId> {
+        match &self.elements.get(&id)?.kind {
+            ElementKind::Roof(r) => r.join_to,
+            _ => None,
+        }
+    }
+
+    /// The roofs roof `id` is joined to, one after another: the one it is
+    /// joined to, the one that one is joined to, and so on, up to a roof
+    /// joined to none or to a missing element, or to where the walk comes
+    /// back to a roof it has seen (a loop), which is not repeated.
+    pub fn roof_join_chain(&self, id: ElementId) -> Vec<ElementId> {
+        let mut seen = std::collections::BTreeSet::from([id]);
+        let mut chain = Vec::new();
+        let mut at = id;
+        while let Some(next) = self.roof_join_target(at) {
+            if !self.elements.contains_key(&next) || !seen.insert(next) {
+                break;
+            }
+            chain.push(next);
+            at = next;
+        }
+        chain
+    }
+
+    /// Whether joining roof `roof` to roof `to` would close a loop of joins:
+    /// `to` is `roof`, or is joined to it, directly or through others.
+    pub fn roof_join_loops(&self, roof: ElementId, to: ElementId) -> bool {
+        to == roof || self.roof_join_chain(to).contains(&roof)
+    }
+
+    /// The roofs joined with roof `id`, directly or through others, either
+    /// way (`id` included).
+    pub fn roof_join_group(&self, id: ElementId) -> std::collections::BTreeSet<ElementId> {
+        let mut links: BTreeMap<ElementId, Vec<ElementId>> = BTreeMap::new();
+        for e in self.elements.values() {
+            if let ElementKind::Roof(r) = &e.kind
+                && let Some(to) = r.join_to
+                && to != e.id
+            {
+                links.entry(e.id).or_default().push(to);
+                links.entry(to).or_default().push(e.id);
+            }
+        }
+        let mut group = std::collections::BTreeSet::from([id]);
+        let mut todo = vec![id];
+        while let Some(at) = todo.pop() {
+            for next in links.get(&at).into_iter().flatten() {
+                if self.elements.contains_key(next) && group.insert(*next) {
+                    todo.push(*next);
+                }
+            }
+        }
+        group
+    }
+
+    /// The roofs whose join must go: joined to themselves, to a missing
+    /// element or to one that is not a roof, and on each loop of joins the
+    /// roof with the highest id (which breaks the loop).
+    pub fn broken_roof_joins(&self) -> Vec<ElementId> {
+        let is_roof = |id: ElementId| self.elements.get(&id).is_some_and(|e| matches!(e.kind, ElementKind::Roof(_)));
+        let mut broken = Vec::new();
+        let mut next: BTreeMap<ElementId, ElementId> = BTreeMap::new();
+        for e in self.elements.values() {
+            let ElementKind::Roof(r) = &e.kind else { continue };
+            match r.join_to {
+                Some(to) if to == e.id || !is_roof(to) => broken.push(e.id),
+                Some(to) => {
+                    next.insert(e.id, to);
+                }
+                None => {}
+            }
+        }
+        // Each roof joins one other at most: a walk from each finds a loop at most once.
+        let mut done = std::collections::BTreeSet::new();
+        for &start in next.keys() {
+            let mut path: Vec<ElementId> = Vec::new();
+            let mut on_path = std::collections::BTreeSet::new();
+            let mut at = Some(start);
+            while let Some(id) = at {
+                if done.contains(&id) {
+                    break;
+                }
+                if !on_path.insert(id) {
+                    let from = path.iter().position(|p| *p == id).unwrap_or(0);
+                    if let Some(highest) = path.get(from..).and_then(|cycle| cycle.iter().max()) {
+                        broken.push(*highest);
+                    }
+                    break;
+                }
+                path.push(id);
+                at = next.get(&id).copied();
+            }
+            done.extend(path);
+        }
+        broken.sort();
+        broken.dedup();
+        broken
     }
 
     pub fn element(&self, id: ElementId) -> Option<&Element> {
@@ -1211,6 +1430,31 @@ impl Project {
         self.elements.values().filter_map(move |e| match &e.kind {
             ElementKind::Rebar(r) if r.host == host => Some((e, r)),
             _ => None,
+        })
+    }
+
+    /// Whether set `r` has a host that takes its layout: wall bars in walls
+    /// (not spline ones), slab bars in floors and foundation slabs, strip bars
+    /// in strip footings, a cap's bars (and stirrups) in pile caps, pile bars
+    /// in piles, the other layouts in beams and columns.
+    pub fn rebar_host_fits(&self, r: &crate::Rebar) -> bool {
+        self.element(r.host).is_some_and(|h| match &h.kind {
+            ElementKind::Wall(w) => r.layout.in_wall() && w.spline.is_none(),
+            ElementKind::Floor(_) => r.layout.in_slab(),
+            ElementKind::Foundation(f) => match f.shape {
+                crate::FoundationShape::Slab { .. } => r.layout.in_slab(),
+                crate::FoundationShape::Strip { .. } => r.layout.fits_strip(),
+                crate::FoundationShape::Pad { .. } => r.layout.fits_cap() && self.pile_cap(h).is_some(),
+            },
+            ElementKind::Pile(_) => r.layout.in_pile(),
+            ElementKind::Beam(_) | ElementKind::Column(_) => {
+                !r.layout.in_wall()
+                    && !r.layout.in_slab()
+                    && !r.layout.in_strip()
+                    && !r.layout.in_cap()
+                    && !r.layout.in_pile()
+            }
+            _ => false,
         })
     }
 
@@ -1356,6 +1600,9 @@ pub fn template_default(key: &str) -> &'static str {
         "tpl-type-masonry-15" => "Alvenaria 15 cm",
         "tpl-type-masonry-25" => "Alvenaria 25 cm",
         "tpl-type-drywall-10" => "Divisória gesso 10 cm",
+        "tpl-type-concrete-wall-15" => "Parede de concreto 15 cm",
+        "tpl-type-concrete-wall-20" => "Parede de concreto 20 cm",
+        "tpl-type-concrete-wall-25" => "Parede de concreto 25 cm",
         "tpl-type-door-80" => "Porta 80x210",
         "tpl-type-door-90" => "Porta 90x210",
         "tpl-type-window-120" => "Janela 120x120",
@@ -1377,11 +1624,13 @@ pub fn template_default(key: &str) -> &'static str {
         "tpl-param-bottom-rail" => "Rodapé",
         "tpl-type-french-door-80" => "Porta-janela 80x220",
         "tpl-type-french-door-double-140" => "Porta-janela 2 folhas 140x220",
+        "tpl-type-niche-60" => "Nicho 60x60x10",
         "tpl-conn-sewer" => "Esgoto",
         "tpl-conn-cold-water" => "Água fria",
         "tpl-conn-hot-water" => "Água quente",
         "tpl-comp-window" => "Janela",
         "tpl-comp-niche" => "Nicho",
+        "tpl-comp-wall-opening" => "Abertura",
         "tpl-param-sill" => "Peitoril",
         "tpl-piece-frame" => "Batente",
         "tpl-piece-leaf" => "Folha",
@@ -1419,6 +1668,17 @@ pub fn template_default(key: &str) -> &'static str {
         "tpl-tb-project-number" => "Proj. nº",
         "tpl-tb-author" => "Autor:",
         "tpl-type-room" => "Ambiente",
+        "tpl-tag-door" => "Etiqueta de porta",
+        "tpl-tag-window" => "Etiqueta de janela",
+        "tpl-tag-room" => "Etiqueta de ambiente",
+        "tpl-tag-column" => "Etiqueta de pilar",
+        "tpl-tag-beam" => "Etiqueta de viga",
+        "tpl-tag-foundation" => "Etiqueta de fundação",
+        "tpl-tag-pipe" => "Etiqueta de tubulação",
+        "tpl-tag-conduit" => "Etiqueta de eletroduto",
+        "tpl-tag-cable-tray" => "Etiqueta de eletrocalha",
+        "tpl-mark-section" => "Marca de corte",
+        "tpl-mark-elevation" => "Marca de elevação",
         "tpl-type-column-rect" => "Pilar 20 x 20 cm",
         "tpl-type-column-round" => "Pilar circular 30 cm",
         "tpl-type-beam" => "Viga 15 x 40 cm",
@@ -1440,6 +1700,7 @@ pub fn template_default(key: &str) -> &'static str {
         "tpl-type-footing-strip" => "Viga baldrame 20 x 40 cm",
         "tpl-type-footing-slab" => "Radier 30 cm",
         "tpl-type-rebar-5" => "Barra Ø 5,0 mm",
+        "tpl-type-rebar-6" => "Barra Ø 6,3 mm",
         "tpl-type-rebar-8" => "Barra Ø 8,0 mm",
         "tpl-type-rebar-10" => "Barra Ø 10,0 mm",
         "tpl-type-rebar-12" => "Barra Ø 12,5 mm",
@@ -1526,6 +1787,9 @@ pub fn template_default(key: &str) -> &'static str {
         "tpl-phase-filter-demo-new" => "Mostrar demolição + novo",
         // The imperial template's names.
         "tpl-imp-type-masonry-6" => "Alvenaria 6\"",
+        "tpl-imp-type-concrete-wall-6" => "Parede de concreto 6\"",
+        "tpl-imp-type-concrete-wall-8" => "Parede de concreto 8\"",
+        "tpl-imp-type-concrete-wall-10" => "Parede de concreto 10\"",
         "tpl-imp-type-masonry-10" => "Alvenaria 10\"",
         "tpl-imp-type-drywall-4" => "Divisória gesso 4 7/8\"",
         "tpl-imp-type-door-32" => "Porta 2'-8\" x 6'-8\"",
@@ -1547,6 +1811,7 @@ pub fn template_default(key: &str) -> &'static str {
         "tpl-imp-type-rebar-4" => "Barra #4",
         "tpl-imp-type-rebar-5" => "Barra #5",
         "tpl-imp-type-rebar-6" => "Barra #6",
+        "tpl-imp-type-rebar-7" => "Barra #7",
         "tpl-imp-type-rebar-8" => "Barra #8",
         "tpl-imp-type-footing-pad" => "Sapata 3'-0\" x 3'-0\" x 12\"",
         "tpl-imp-type-footing-strip" => "Viga baldrame 8\" x 16\"",
@@ -1574,6 +1839,7 @@ pub fn template_default(key: &str) -> &'static str {
         "tpl-imp-type-wardrobe" => "Armário 5'-0\"",
         "tpl-imp-type-kitchen-sink" => "Pia inox 4'-0\"",
         "tpl-imp-type-floor-drain" => "Ralo sifonado 6\"",
+        "tpl-imp-type-niche-24" => "Nicho 2'-0\" x 2'-0\" x 4\"",
         _ => "?",
     }
 }

@@ -120,13 +120,24 @@ pub(crate) fn type_json(s: &Session, id: cc_core::ElementTypeId) -> Option<Value
         let name = profile.and_then(|id| s.project().profile(id)).map(|f| f.name.clone());
         o.insert("profile".into(), json!(name));
     }
-    Some(json!({
+    // A pipe type shows its series by code, and derived sizes.
+    let mut derived = serde_json::Map::new();
+    if let (cc_core::TypeData::Pipe { series: Some(id), .. }, Some(o)) = (&t.data, params.as_object_mut()) {
+        let code = s.project().pipe_series_by_id(*id).map(|x| x.code.clone());
+        o.insert("series".into(), json!(code));
+    }
+    super::pipes::type_derived(s.project(), t, &mut derived);
+    let mut out = json!({
         "id": t.id.0,
         "name": t.name,
         "category": refs::category_name(t.category()),
         "params": params,
         "info": to_json(&t.info),
-    }))
+    });
+    if let (false, Some(o)) = (derived.is_empty(), out.as_object_mut()) {
+        o.insert("derived".into(), Value::Object(derived));
+    }
+    Some(out)
 }
 
 /// A type with all its parameters (`params`, editable with `type_set`) and identity data (`info`).
@@ -225,6 +236,16 @@ pub(crate) fn element_json(s: &mut Session, id: ElementId) -> Option<Value> {
             false => Vec::new(),
         }
     };
+    // The walls an interior elevation marker can show, clockwise from north.
+    let marker_walls = match &e.kind {
+        ElementKind::InteriorMarker(m) => {
+            let phase = s.doc.creation_phase;
+            let (p, g) = s.project_and_geometry();
+            let faces = cc_views::interior::wall_faces(p, g, e.level, m, phase);
+            Some(json!(faces.iter().map(|f| json!({ "wall": f.wall.0, "length": f.length })).collect::<Vec<_>>()))
+        }
+        _ => None,
+    };
     let p = s.project();
     let mut derived = serde_json::Map::new();
     match &e.kind {
@@ -236,8 +257,20 @@ pub(crate) fn element_json(s: &mut Session, id: ElementId) -> Option<Value> {
                 derived.insert("radius".into(), json!(arc.radius));
                 derived.insert("sweep".into(), json!(arc.sweep.to_degrees()));
             }
+            // A spline wall's curve: segments, least radii, knots (`length` is its centerline's).
+            if let Some(spline) = super::wall_spline::derived(p, &e, w) {
+                derived.insert("spline".into(), spline);
+            }
+            // A slanted wall's lean: angle, how far its top stands out, thickness square to its faces.
+            if let Some(slant) = super::wall_slant::derived(p, &e, w) {
+                derived.insert("slant".into(), slant);
+            }
             derived.insert("height".into(), json!(p.wall_height(&e, w)));
             derived.insert("thickness".into(), json!(p.thickness_of(&e)));
+            // The face of its elevation profile: area, lowest and highest points above its base, span.
+            if let Some(profile) = &w.profile {
+                derived.insert("profile".into(), super::wall_profile::derived(profile));
+            }
         }
         ElementKind::Beam(b) => {
             derived.insert("length".into(), json!(b.length()));
@@ -270,6 +303,12 @@ pub(crate) fn element_json(s: &mut Session, id: ElementId) -> Option<Value> {
         ElementKind::WallFraming(f) => super::wall_framing::derived(p, f, &mut derived),
         ElementKind::Truss(t) => super::framing::derived(t, &mut derived),
         ElementKind::Bracing(b) => super::bracing::derived(b, &mut derived),
+        ElementKind::InteriorMarker(_) => {
+            derived.insert("views".into(), super::interior::marker_views(p, e.id));
+            if let Some(walls) = marker_walls {
+                derived.insert("walls".into(), walls);
+            }
+        }
         ElementKind::Shaft(sh) => {
             let (bottom, top) = p.shaft_span(&e, sh);
             derived.insert("bottom".into(), json!(bottom));
@@ -377,9 +416,12 @@ pub(crate) fn element_json(s: &mut Session, id: ElementId) -> Option<Value> {
     if matches!(e.kind, ElementKind::Column(_))
         && let Some(ty) = p.element_type(e.type_id)
     {
+        let names = cc_geom::rebar::column_face_names(p, &ty.data);
         let faces: Vec<Value> = cc_geom::rebar::column_faces(p, &ty.data, 0.0)
             .iter()
-            .map(|f| json!({"curved": f.is_curved(), "length": f.length()}))
+            .zip(names)
+            .enumerate()
+            .map(|(i, (f, name))| json!({"index": i, "name": name, "curved": f.is_curved(), "length": f.length()}))
             .collect();
         if !faces.is_empty() {
             derived.insert("faces".into(), json!(faces));
@@ -402,15 +444,44 @@ pub(crate) fn element_json(s: &mut Session, id: ElementId) -> Option<Value> {
         derived.insert("cables".into(), json!(cables));
         derived.insert("cable_length".into(), json!(length));
     }
+    // A pipe: its type's inside diameter, wall, series and size.
+    if let (ElementKind::Pipe(_), Some(t)) = (&e.kind, p.element_type(e.type_id)) {
+        super::pipes::type_derived(p, t, &mut derived);
+    }
     super::piles::derived(p, &e, &mut derived);
     // The pile caps a beam may be framed into.
     let caps: std::collections::BTreeSet<ElementId> = match &e.kind {
         ElementKind::Beam(_) => p.elements.values().filter(|x| p.pile_cap(x).is_some()).map(|x| x.id).collect(),
         _ => Default::default(),
     };
+    let type_layers: Vec<cc_core::Layer> = p.element_type(e.type_id).map(|t| t.layers().to_vec()).unwrap_or_default();
     let geom = s.element_geometry(id);
     if geom.solids_of(id).next().is_some() {
         derived.insert("volume".into(), json!(geom.volume(id)));
+    }
+    // A pipe: its length less the laying lengths of its catalog fittings.
+    if let (ElementKind::Pipe(_), Some(cut)) = (&e.kind, geom.pipe_cut_length(id)) {
+        derived.insert("cut_length".into(), json!(cut));
+    }
+    // A layered wall's layers: material, thickness, net volume and their lowest and highest
+    // points above the wall's base (each layer's own extent, see `cc_core::layer_extent`).
+    if let Some(w) = geom.walls.get(&id).filter(|w| w.curtain.is_none() && !w.layers.is_empty()) {
+        let volumes = w.layer_volumes();
+        let layers: Vec<Value> = type_layers
+            .iter()
+            .enumerate()
+            .map(|(k, l)| {
+                let range = w.layer_range(k);
+                json!({
+                    "material": l.material,
+                    "thickness": l.thickness,
+                    "volume": volumes.get(k).copied().unwrap_or(0.0),
+                    "base": range.map(|r| r.0 - w.base_z),
+                    "top": range.map(|r| r.1 - w.base_z),
+                })
+            })
+            .collect();
+        derived.insert("layers".into(), json!(layers));
     }
     // A niche: its recess as the wall cut it (none when it overlaps another opening).
     if let ElementKind::Niche(h) = &e.kind
@@ -421,6 +492,16 @@ pub(crate) fn element_json(s: &mut Session, id: ElementId) -> Option<Value> {
         derived.insert("depth".into(), json!(r.depth));
         derived.insert("face".into(), json!(if r.side > 0.0 { "left" } else { "right" }));
         derived.insert("volume".into(), json!(wall.recess_volume(r)));
+    }
+    // A wall opening: the hole as the wall was cut (none when it lies outside a profiled wall).
+    if let ElementKind::WallOpening(h) = &e.kind
+        && let Some((wall, o)) =
+            geom.walls.get(&h.host).and_then(|w| w.openings.iter().find(|o| o.element == id).map(|o| (w, o)))
+    {
+        derived.insert("width".into(), json!(o.u1 - o.u0));
+        derived.insert("height".into(), json!(o.z1 - o.z0));
+        derived.insert("sill".into(), json!(o.z0 - wall.base_z));
+        derived.insert("area".into(), json!((o.u1 - o.u0) * (o.z1 - o.z0)));
     }
     // A foundation's plan area, exact for arc strips and slabs drawn with curves.
     if let Some(f) = geom.foundations.get(&id) {
@@ -487,7 +568,13 @@ pub(crate) fn element_json(s: &mut Session, id: ElementId) -> Option<Value> {
         derived.insert("ridges".into(), json!(lines.iter().map(|(a, b)| [[a.x, a.y], [b.x, b.y]]).collect::<Vec<_>>()));
     }
     if let ElementKind::Roof(r) = &e.kind {
-        derived.insert("plan_area".into(), json!(cc_geom::roofs::plan_area(r)));
+        // A join counts the part each roof keeps.
+        let join = geom.roof_joins.get(&id);
+        let plan_area = join.filter(|j| j.active()).map_or_else(|| cc_geom::roofs::plan_area(r), |j| j.plan_area);
+        derived.insert("plan_area".into(), json!(plan_area));
+        if let Some(j) = join {
+            derived.insert("join".into(), super::roof_join::join_json(j));
+        }
         if let (Some(cc_core::TypeData::Roof { covering, framing, .. }), Some(g)) =
             (&roof_type, geom.roof_framing.get(&id))
         {
@@ -565,6 +652,12 @@ pub(crate) fn view_json(s: &Session, id: ViewId) -> Option<Value> {
         "callout": callout,
         "sun": super::sun::view_sun_json(s.project(), v),
         "render": serde_json::to_value(&v.render).unwrap_or(Value::Null),
+        "shading": if v.kind.takes_sun() { serde_json::to_value(v.shading).unwrap_or(Value::Null) } else { Value::Null },
+        "tag_types": super::tags::view_tag_types_json(s.project(), v),
+        "mark_type": super::view_marks::view_mark_type_json(s.project(), v),
+        "level_heads": super::level_heads::view_level_heads_json(s.project(), v),
+        "rebar": v.shows_rebar(),
+        "fitting_tags": v.takes_fitting_tags().then_some(v.fitting_tags),
     }))
 }
 
@@ -598,7 +691,9 @@ impl Command for ViewsList {
 /// (`1:50`, or `1/4" = 1'-0"` in imperial projects), and its `sun`: null,
 /// or the settings `view_set` takes plus `derived` (azimuth and altitude,
 /// `above_horizon`, the current frame's `date` and `time`, `sunrise` and
-/// `sunset`, the number of `frames` and `site_known`).
+/// `sunset`, the number of `frames`, `site_known` and whether it is the
+/// `conventional` sun), and its `shading` (`ambient` and `shadow`, null for
+/// views that take no sun).
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ViewGet {
@@ -713,7 +808,9 @@ impl Command for ScheduleTable {
     }
 }
 
-/// The project's groups with their members.
+/// The project's groups, by name: id, name, members, the group each was
+/// placed from (`source`, or null) and its base point (`base`, the low
+/// corner of its members' plan extents, where `group_place` puts `position`).
 #[derive(Debug, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GroupsList {}
@@ -722,11 +819,21 @@ impl Command for GroupsList {
     const NAME: &'static str = "groups_list";
     const KIND: CommandKind = CommandKind::Query;
     fn run(self, s: &mut Session) -> Result<Value> {
-        Ok(s.project()
-            .groups
-            .iter()
-            .map(|(id, g)| json!({"id": id.0, "name": g.name, "members": g.members.iter().map(|m| m.0).collect::<Vec<_>>()}))
-            .collect())
+        let mut groups: Vec<(cc_core::GroupId, cc_core::Group)> =
+            s.project().groups.iter().map(|(id, g)| (*id, g.clone())).collect();
+        groups.sort_by(|a, b| a.1.name.cmp(&b.1.name).then(a.0.cmp(&b.0)));
+        let mut out = Vec::new();
+        for (id, g) in groups {
+            let base = super::modify::group_base(s, id).map(|b| [b.x, b.y]);
+            out.push(json!({
+                "id": id.0,
+                "name": g.name,
+                "members": g.members.iter().map(|m| m.0).collect::<Vec<_>>(),
+                "source": g.source.map(|s| s.0),
+                "base": base,
+            }));
+        }
+        Ok(Value::Array(out))
     }
 }
 

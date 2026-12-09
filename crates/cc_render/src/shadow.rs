@@ -112,7 +112,7 @@ impl SunPass {
         let alpha = Some(wgpu::BlendState::ALPHA_BLENDING);
         let blended = pipeline(spec("cc_render sun blended", tri, ("vs_sun", "fs_sun_face"), FACE_BIAS, alpha));
         let lines = wgpu::PrimitiveTopology::LineList;
-        let edges = pipeline(spec("cc_render sun edges", lines, ("vs_main", "fs_edge"), Default::default(), None));
+        let edges = pipeline(spec("cc_render sun edges", lines, ("vs_edge", "fs_edge"), Default::default(), None));
         // Seen from above only; drawn over what is in front of it, not hiding anything.
         let ground = pipeline(PipelineSpec {
             vertices: false,
@@ -248,7 +248,13 @@ impl SunPass {
         queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&setup.uniforms));
         self.draws_ground = setup.ground;
         let Some(view_proj) = setup.shadow else { return };
-        let camera = Uniforms { view_proj: view_proj.to_cols_array_2d(), light_dir: [0.0; 4], style: [0.0; 4] };
+        let camera = Uniforms {
+            view_proj: view_proj.to_cols_array_2d(),
+            light_dir: [0.0; 4],
+            style: [0.0; 4],
+            shading: [0.0; 4],
+            eye: [0.0, 0.0, 0.0, 1.0],
+        };
         queue.write_buffer(&self.light_uniforms, 0, bytemuck::bytes_of(&camera));
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("cc_render shadow pass"),

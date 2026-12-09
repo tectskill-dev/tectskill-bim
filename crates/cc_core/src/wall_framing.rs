@@ -285,7 +285,7 @@ impl WallFraming {
     fn frame(&self, project: &Project) -> Option<(Frame, Vec<Opening>)> {
         let e = project.element(self.wall)?;
         let w = e.as_wall()?;
-        if w.arc().is_some() {
+        if w.is_curved() {
             return None;
         }
         let (a, b) = project.wall_axis(e, w);
@@ -313,7 +313,12 @@ impl WallFraming {
             if !(width.is_finite() && height.is_finite() && h.offset.is_finite() && width > 0.0 && height > 0.0) {
                 continue;
             }
-            let window = matches!(o.kind, ElementKind::Window(_));
+            // A wall opening above the floor is framed like a window: a sill under it.
+            let window = match o.kind {
+                ElementKind::Window(_) => true,
+                ElementKind::WallOpening(_) => h.sill_height > 1e-6,
+                _ => false,
+            };
             let sill = if window && h.sill_height.is_finite() { h.sill_height.max(0.0) } else { 0.0 };
             let u0 = (h.offset - width / 2.0).clamp(0.0, length);
             let u1 = (h.offset + width / 2.0).clamp(0.0, length);
@@ -385,6 +390,7 @@ impl WallFraming {
                 height: z1 - z0,
                 top: WallTop::Unconnected,
                 structural: true,
+                base_support: Default::default(),
             })
         };
         let beam = |u0: f64, u1: f64, top_z: f64| {
@@ -596,6 +602,7 @@ pub(crate) mod tests {
             phase_demolished: None,
             design_option: None,
             paints: Vec::new(),
+            plugin_data: Default::default(),
         }
     }
 

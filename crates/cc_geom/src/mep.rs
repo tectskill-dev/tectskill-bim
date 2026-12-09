@@ -227,6 +227,8 @@ impl crate::ModelGeometry {
                 Some(t) => solid.add_polygons(tray(g.a, g.b, t)),
                 None => solid.add_polygons(cylinder(g.a, g.b, g.diameter * 0.5)),
             }
+            // The facets of round runs are one smooth surface: no lines between them in views.
+            solid.smooth_curved(0);
             self.solids.push(solid);
             self.segments.insert(e.id, g);
         }
@@ -234,6 +236,7 @@ impl crate::ModelGeometry {
             let Some(v) = valve_geom(project, e) else { continue };
             let mut solid = Solid::new(e.id, e.category(), project.system_color(e));
             solid.add_polygons(valve(&v));
+            solid.smooth_curved(0);
             self.solids.push(solid);
             self.valves.insert(e.id, v);
         }
@@ -249,15 +252,54 @@ impl crate::ModelGeometry {
                 let h = t.height * 0.5;
                 let (a, b) = (f.point - dir * w, f.point + dir * w);
                 solid.add_polygons(bar(a, b, section_frame(dir), [-w, w, -h, -h + k]));
+            } else if let Some(m) = f.catalog.as_ref().filter(|m| !m.pieces.is_empty()) {
+                // Pipe fittings of the catalog: each piece's body.
+                for b in m.pieces.iter().flat_map(|p| &p.bodies) {
+                    solid.add_polygons(cylinder(b.a, b.b, b.radius));
+                }
             } else {
-                // Pipes and conduits: a socket a little wider than the pipe on each branch, part of the first run.
+                // Pipes and conduits: a socket a little wider than the pipe on each branch, part of the first
+                // run; an elbow's two close its outer corner.
+                let turn = match f.branches[..] {
+                    [(x, _), (y, _)] => 180.0 - x.angle_between(y).to_degrees(),
+                    _ => 0.0,
+                };
                 for &(dir, d) in &f.branches {
-                    solid.add_polygons(cylinder(f.point, f.point + dir * (d * 0.8), d * 0.6));
+                    let back = crate::fitting_catalog::corner_back(turn, d * 0.6);
+                    solid.add_polygons(cylinder(f.point - dir * back, f.point + dir * (d * 0.8), d * 0.6));
                 }
             }
+            solid.smooth_curved(0);
             self.solids.push(solid);
         }
+        self.pipe_cuts = pipe_cut_lengths(&self.mep, &self.segments);
     }
+
+    /// The cut length of pipe `id`: its length less the laying lengths of
+    /// the catalog fittings on it (None when it is not a pipe run).
+    pub fn pipe_cut_length(&self, id: ElementId) -> Option<f64> {
+        self.pipe_cuts.get(&id).copied()
+    }
+}
+
+/// Each pipe run's length less the laying lengths of the matched (or
+/// composite) catalog fittings at its ends and on its middle, never below
+/// zero. Pipe bodies still run to the nodes; only the takeoff changes.
+pub fn pipe_cut_lengths(
+    net: &crate::mep_net::MepNetwork,
+    segments: &std::collections::BTreeMap<ElementId, SegmentGeom>,
+) -> std::collections::BTreeMap<ElementId, f64> {
+    let mut cuts: std::collections::BTreeMap<ElementId, f64> =
+        segments.iter().filter(|(_, g)| g.tray.is_none()).map(|(id, g)| (*id, g.length())).collect();
+    for f in net.fittings.iter().filter(|f| f.category == cc_core::Category::Pipe) {
+        let Some(m) = f.catalog.as_ref().filter(|m| !m.is_missing()) else { continue };
+        for (run, laying) in f.branch_runs.iter().zip(&m.laying) {
+            if let Some(c) = cuts.get_mut(run) {
+                *c = (*c - laying).max(0.0);
+            }
+        }
+    }
+    cuts
 }
 
 #[cfg(test)]

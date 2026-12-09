@@ -80,11 +80,28 @@ pub(crate) fn stations(range: (f64, f64), spacing: f64, offset: f64, cover: f64)
     (0..count.min(5000)).map(|i| first + spacing * i as f64).collect()
 }
 
+/// The `offset` that puts the vertical bars of set `r` (in wall `g`) where
+/// they stand now once the wall is flipped (see `cc_core::wall_flip`): the
+/// set then counts its stations from the other end of the same face, so
+/// its first bar must be the last one now. `None` for other sets and for
+/// sets with no bars. Snapped to the nanometer, so flipping twice gives
+/// back the offset it started from (taken within one spacing).
+pub fn flipped_vertical_offset(g: &WallGeom, r: &Rebar) -> Option<f64> {
+    let RebarLayout::WallVertical { side, spacing, offset, .. } = &r.layout else { return None };
+    let range = if *side == WallSide::Exterior { (g.start_ext.0, g.end_ext.0) } else { (g.start_ext.1, g.end_ext.1) };
+    let last = *stations(range, *spacing, *offset, r.cover).last()?;
+    // What is left after the last bar, before the cover at the end (never
+    // below 0: a station may sit a hair past the end within the tolerance).
+    let rest = (range.1 - r.cover - last).max(0.0);
+    Some((rest * 1e9).round() / 1e9)
+}
+
 /// The stretches of the wall on `side` that are solid at elevation `z`,
 /// along its centerline, neighbours joined.
 fn solid_runs(g: &WallGeom, side: WallSide, z: f64) -> Vec<(f64, f64)> {
     let mut runs: Vec<(f64, f64)> = Vec::new();
-    for c in g.columns.iter().filter(|c| c.is_solid_at(z)) {
+    // A wall with an elevation profile is solid at `z` only between its chains.
+    for c in g.cut_columns(z).iter().filter(|c| c.is_solid_at(z)) {
         let (a, b) = if side == WallSide::Exterior { c.left } else { c.right };
         match runs.last_mut() {
             Some(last) if a <= last.1 + 1e-6 => last.1 = last.1.max(b),
@@ -123,7 +140,7 @@ pub(crate) fn wall_bars(g: &WallGeom, r: &Rebar, d: f64, sets: &WallSets) -> Vec
                         }
                         let (u0, u1) = (a + from / k, a + to / k);
                         let points = g.path(u0, u1, v).into_iter().map(|p| p.extend(z)).collect();
-                        bars.push(Bar { points, closed: false, true_length: g.arc.is_some().then_some(to - from) });
+                        bars.push(Bar { true_length: g.arc.is_some().then_some(to - from), ..Bar::new(points, false) });
                     }
                 }
             }
@@ -141,9 +158,13 @@ pub(crate) fn wall_bars(g: &WallGeom, r: &Rebar, d: f64, sets: &WallSets) -> Vec
                 let Some(column) = g.column_at(u) else { continue };
                 // The stretches of the bar: the solid heights here, within the set's.
                 let mut cuts: Vec<(f64, f64)> = Vec::new();
-                for &(z0, z1) in &column.solid {
+                let profiled = g.is_profiled();
+                // An elevation profile's heights here, its base with the cover too.
+                let solid = if profiled { g.intervals_at(column, u) } else { column.solid.clone() };
+                for (k, &(z0, z1)) in solid.iter().enumerate() {
                     // Under a top that follows a roof the wall is lower here.
-                    let z1 = g.profile_top((z0 + z1) * 0.5, u).map_or(z1, |t| t.min(z1));
+                    let z1 = if profiled { z1 } else { g.profile_top((z0 + z1) * 0.5, u).map_or(z1, |t| t.min(z1)) };
+                    let low = if profiled && k == 0 { low.max(z0 + cover) } else { low };
                     let (a, b) = (z0.max(low), (z1 - cover).min(high));
                     if b - a > 1e-6 {
                         cuts.extend(pieces(r.splice, b - a, index).into_iter().map(|(lo, hi)| (a + lo, a + hi)));
@@ -173,7 +194,10 @@ pub(crate) fn wall_bars(g: &WallGeom, r: &Rebar, d: f64, sets: &WallSets) -> Vec
             let (cover_in, d_in) = sets.interior.unwrap_or((h.cover, dh));
             let v0 = line(g, WallSide::Exterior, h.cover.min(vs.cover) + dh.min(dv) / 2.0);
             let v1 = line(g, WallSide::Interior, cover_in + d_in / 2.0);
-            let hooks: f64 = hooks.iter().map(|a| crate::rebar::hook(a.to_radians(), d)).sum();
+            // From the exterior face to the interior one, the hooks bent to
+            // opposite sides of the tie (an S), each around the bar it holds.
+            let ends = crate::rebar::EndHooks::of_tie(hooks[0].to_radians(), hooks[1].to_radians(), d, true);
+            let hooks = ends.length();
             let range = (g.start_ext.0, g.end_ext.0);
             let us: Vec<f64> =
                 stations(range, *spacing, *offset, vs.cover).into_iter().step_by(*every_vertical as usize).collect();
@@ -184,11 +208,20 @@ pub(crate) fn wall_bars(g: &WallGeom, r: &Rebar, d: f64, sets: &WallSets) -> Vec
                     if bars.len() >= MAX_BARS {
                         return bars;
                     }
-                    if !g.column_at(u).is_some_and(|c| c.is_solid_at(z)) {
+                    let solid = if g.is_profiled() {
+                        g.solid_at(u, z)
+                    } else {
+                        g.column_at(u).is_some_and(|c| c.is_solid_at(z))
+                    };
+                    if !solid {
                         continue;
                     }
                     let points = vec![g.world(u, v0).extend(z), g.world(u, v1).extend(z)];
-                    bars.push(Bar { points, closed: false, true_length: Some((v0 - v1).abs() + hooks) });
+                    bars.push(Bar {
+                        true_length: Some((v0 - v1).abs() + hooks),
+                        end_hooks: Some(ends),
+                        ..Bar::new(points, false)
+                    });
                 }
             }
             bars

@@ -24,14 +24,14 @@ TectSkill BIM พัฒนาต่อจาก [ConstructCraft](https://github.
 (ตรวจไฟล์กับ SHA256SUMS ก่อนติดตั้งทุกครั้ง)
 
 ไฟล์โครงการ `.ccad` ใช้รูปแบบเดียวกับ ConstructCraft เปิดสลับกันได้ และแลกเปลี่ยนกับโปรแกรม BIM อื่นผ่าน IFC
-นำเข้า DWG/DXF, SketchUp (.skp), OBJ และ glTF ได้ และส่งออก PDF, DXF, SVG และรูปภาพ
+นำเข้า DWG/DXF, SketchUp (.skp), OBJ และ glTF ได้ และส่งออก PDF, DXF, SVG, glTF (สำหรับ Twinmotion) และรูปภาพ
 
 ## สัญญาอนุญาตและเครดิต
 
 - TectSkill BIM และ ConstructCraft ใช้สัญญาอนุญาต [GPL-3.0-or-later](LICENSE)
   ซอร์สโค้ดทั้งหมดอยู่ที่ https://github.com/tectskill-dev/tectskill-bim
 - ต้นฉบับ ConstructCraft (เดิมชื่อ ConstructCAD) © Francis Rebouças
-- ฟอนต์ Inter © The Inter Project Authors และฟอนต์ Sarabun © Cadson Demak
+- ฟอนต์ Inter © The Inter Project Authors, IBM Plex © IBM Corp. และฟอนต์ Sarabun © Cadson Demak
   ใช้สัญญาอนุญาต SIL Open Font License 1.1 (`assets/fonts/`)
 - TectSkill BIM และ ConstructCraft เป็นโปรแกรมอิสระ ไม่มีส่วนเกี่ยวข้องกับ Autodesk
   Autodesk และ Revit เป็นเครื่องหมายการค้าของ Autodesk, Inc.

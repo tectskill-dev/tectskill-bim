@@ -1271,7 +1271,12 @@ fn number_field(ui: &mut Ui, state: &mut AppState, index: usize, current: &str, 
         // Only what the user enters is clamped: showing a value never rewrites it.
         let drag =
             egui::DragValue::new(&mut v).speed(spec.speed).range(spec.min..=spec.max).clamp_existing_to_range(false);
-        ui.add(drag.max_decimals(3).suffix(spec.suffix))
+        let suffix = if spec.suffix == " mm" {
+            format!(" {}", cc_views::format::unit_symbol("mm"))
+        } else {
+            spec.suffix.to_owned()
+        };
+        ui.add(drag.max_decimals(3).suffix(suffix))
     });
     if r.changed() {
         let value = serde_json::json!({ spec.shape: { spec.field: format!("{v}") } });
@@ -1332,7 +1337,13 @@ fn plane_props(ui: &mut Ui, state: &mut AppState, def: &ComponentDef, name: &str
     crate::table::row(ui, &t!("comp-env-at"), |ui| {
         at = crate::component_env::draft_field(ui, state, &format!("tb-plane-at:{name}"), &plane.at, 160.0)
     });
-    let shown = |v: f64| if cc_views::format::imperial() { cc_views::format::paper(v) } else { format!("{v} mm") };
+    let shown = |v: f64| {
+        if cc_views::format::imperial() {
+            cc_views::format::paper(v)
+        } else {
+            format!("{v} {}", cc_views::format::unit_symbol("mm"))
+        }
+    };
     crate::table::readonly_row(ui, &t!("prop-value"), value.map_or_else(String::new, shown));
     if at.is_some() || rename.is_some() {
         let command =
@@ -1397,6 +1408,7 @@ fn scaled(c: &SketchCurve, k: f64) -> SketchCurve {
         SketchCurve::Ellipse { center, radii, rotation_deg, start_deg, sweep_deg } => {
             SketchCurve::Ellipse { center: center * k, radii: radii * k, rotation_deg, start_deg, sweep_deg }
         }
+        SketchCurve::Spline { ref points } => SketchCurve::Spline { points: points.iter().map(|p| *p * k).collect() },
     }
 }
 
@@ -1416,7 +1428,7 @@ pub fn chains(curves: &[SketchCurve]) -> Vec<(Vec<SketchCurve>, bool)> {
             match (used.get_mut(k), curves.get(k)) {
                 (Some(u), Some(c)) if !*u => {
                     *u = true;
-                    chain.push(*c);
+                    chain.push(c.clone());
                 }
                 _ => whole = false,
             }
@@ -1424,7 +1436,7 @@ pub fn chains(curves: &[SketchCurve]) -> Vec<(Vec<SketchCurve>, bool)> {
         if chain.is_empty() {
             if let (Some(u), Some(c)) = (used.get_mut(i), curves.get(i)) {
                 *u = true;
-                chain.push(*c);
+                chain.push(c.clone());
             }
             whole = false;
         }
@@ -1453,6 +1465,12 @@ fn point_of(a: &SketchPointArg) -> ProfilePoint {
             ry: expr_text(&e.ry),
             rotation: e.rotation.as_ref().map(expr_text).unwrap_or_default(),
             clockwise: e.clockwise,
+        }),
+        bezier: a.bezier.as_ref().map(|b| cc_core::profile::ProfileBezier {
+            u1: expr_text(&b.u1),
+            v1: expr_text(&b.v1),
+            u2: expr_text(&b.u2),
+            v2: expr_text(&b.v2),
         }),
     }
 }
@@ -1577,7 +1595,7 @@ pub fn delete_pieces(state: &mut AppState, list: &[usize]) {
 pub fn ribbon(ui: &mut Ui, state: &mut AppState) {
     use crate::commands::UiCommand::*;
     let title = crate::component_env::component(state).map(|(name, _)| name).unwrap_or_default();
-    ui.horizontal(|ui| {
+    crate::title_bar::row(ui, &crate::title_bar::title(state), |ui| {
         ui.label(theme::title(t!("comp-env-title", "name" => title)));
     });
     ui.add_space(4.0);

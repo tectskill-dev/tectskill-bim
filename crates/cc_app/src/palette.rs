@@ -25,6 +25,9 @@ pub struct Palette {
     focus: bool,
     /// Not shown yet: the click that opened it (a button) must not close it.
     fresh: bool,
+    /// Opened by the macro editor: it lists only engine commands, and a
+    /// command's form inserts its step in the macro instead of running it.
+    insert: bool,
 }
 
 struct EngineCommand {
@@ -81,7 +84,7 @@ struct Entry {
 }
 
 /// Lowercase without accents, so "niveis" finds "Níveis".
-fn fold(text: &str) -> String {
+pub(crate) fn fold(text: &str) -> String {
     text.chars()
         .flat_map(char::to_lowercase)
         .map(|c| match c {
@@ -132,6 +135,10 @@ fn entries(state: &AppState, palette: &Palette) -> Vec<Entry> {
         badge: command.badge(),
         why: command.unavailable(state),
     };
+    // Inserting in a macro: only engine commands.
+    if palette.insert {
+        return engine_entries(palette).collect();
+    }
     list.extend(UiCommand::all().into_iter().map(command_entry));
     if state.project_open && !state.show_home {
         let project = state.project();
@@ -183,19 +190,22 @@ fn entries(state: &AppState, palette: &Palette) -> Vec<Entry> {
                 why: None,
             });
         }
-        for (i, command) in palette.catalog.iter().enumerate() {
-            list.push(Entry {
-                action: Action::Engine(i),
-                label: command.name.to_string(),
-                detail: command.description.clone(),
-                shortcut: None,
-                icon: Icon::MacroRun,
-                badge: None,
-                why: None,
-            });
-        }
+        list.extend(engine_entries(palette));
     }
     list
+}
+
+/// The engine commands of the catalog.
+fn engine_entries(palette: &Palette) -> impl Iterator<Item = Entry> + '_ {
+    palette.catalog.iter().enumerate().map(|(i, command)| Entry {
+        action: Action::Engine(i),
+        label: command.name.to_string(),
+        detail: command.description.clone(),
+        shortcut: None,
+        icon: Icon::MacroRun,
+        badge: None,
+        why: None,
+    })
 }
 
 /// Bonus of an entry whose whole label is the query (an engine command typed
@@ -238,8 +248,10 @@ fn skeleton(schema: &serde_json::Value) -> String {
     serde_json::to_string_pretty(&Value::Object(args)).unwrap_or_else(|_| "{}".to_string())
 }
 
-/// Open the palette on the form of the engine command `name` (a plugin's
-/// command from the ribbon); nothing happens for an unknown name.
+/// Open the palette on the JSON form of the engine command `name` (tests:
+/// plugin commands open their own form, see [`crate::plugin_form`]);
+/// nothing happens for an unknown name.
+#[cfg(test)]
 pub fn open_command(state: &mut AppState, name: &str) {
     let mut palette = Palette::new(&state.session);
     let Some(command) = palette.catalog.iter().find(|c| c.name == name) else { return };
@@ -249,6 +261,13 @@ pub fn open_command(state: &mut AppState, name: &str) {
         args: skeleton(&command.schema),
         result: None,
     });
+    state.palette = Some(palette);
+}
+
+/// Open the palette to insert a command as a step of the macro editor's macro.
+pub fn open_insert(state: &mut AppState) {
+    let mut palette = Palette::new(&state.session);
+    palette.insert = true;
     state.palette = Some(palette);
 }
 
@@ -279,7 +298,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
             frame.show(ui, |ui| {
                 ui.set_width(width);
                 match palette.form.take() {
-                    Some(form) => palette.form = engine_form(ui, state, form),
+                    Some(form) => palette.form = engine_form(ui, state, form, palette.insert, &mut keep),
                     None => search(ui, state, &mut palette, &mut keep),
                 }
             });
@@ -382,6 +401,16 @@ fn search(ui: &mut egui::Ui, state: &mut AppState, palette: &mut Palette, keep: 
             *keep = false;
             state.open_view(view);
         }
+        // A plugin's command opens its own form (in the macro editor's insert mode, the JSON one).
+        Action::Engine(i)
+            if !palette.insert
+                && palette.catalog.get(i).is_some_and(|c| cc_engine::extension::is_extension_name(&c.name)) =>
+        {
+            *keep = false;
+            if let Some(name) = palette.catalog.get(i).map(|c| c.name.clone()) {
+                crate::plugin_form::open(state, &name);
+            }
+        }
         Action::Engine(i) => {
             if let Some(command) = palette.catalog.get(i) {
                 palette.form = Some(Form {
@@ -440,8 +469,33 @@ fn entry_row(ui: &mut egui::Ui, entry: &Entry, selected: bool, height: f32) -> e
     response
 }
 
-/// The arguments of an engine command, a Run button and the result.
-fn engine_form(ui: &mut egui::Ui, state: &mut AppState, mut form: Form) -> Option<Form> {
+/// Run the engine command `name` with `args` through the session (one undo
+/// step; a plugin command's edits squashed into one, and undone when it
+/// fails): its result or error message, and what a plugin printed meanwhile.
+/// A plugin command that waits for an external program goes on behind
+/// [`crate::plugin_job`]'s dialog.
+pub(crate) fn execute(
+    state: &mut AppState,
+    name: &str,
+    args: serde_json::Value,
+) -> (Result<serde_json::Value, String>, Vec<String>) {
+    let result = state.session.execute(name, args).map_err(|e| match e.code {
+        // It goes on behind the progress dialog; its end shows in the status bar.
+        cc_engine::ErrorCode::Pending => {
+            let tool = state.session.job().map(|j| j.info.tool).unwrap_or_default();
+            t!("job-plugin-pending", "tool" => tool)
+        }
+        _ => e.message,
+    });
+    let printed = state.session.take_extension_messages();
+    crate::plugin_console::record(state, &printed);
+    (result, printed)
+}
+
+/// The arguments of an engine command, a Run button and the result. With
+/// `insert` (the macro editor's *Insert Command…*) the button is *Insert*,
+/// which adds the command as a step of the macro and closes the palette.
+fn engine_form(ui: &mut egui::Ui, state: &mut AppState, mut form: Form, insert: bool, keep: &mut bool) -> Option<Form> {
     let p = theme::palette(ui.ctx());
     ui.horizontal(|ui| {
         let (icon, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
@@ -464,7 +518,8 @@ fn engine_form(ui: &mut egui::Ui, state: &mut AppState, mut form: Form) -> Optio
     let mut run = run_keys;
     let mut back = false;
     ui.horizontal(|ui| {
-        if crate::dialog::styled_button(ui, &t!("palette-run"), crate::dialog::Style::Primary).clicked() {
+        let label = if insert { t!("palette-insert") } else { t!("palette-run") };
+        if crate::dialog::styled_button(ui, &label, crate::dialog::Style::Primary).clicked() {
             run = true;
         }
         if ui.button(t!("palette-back")).clicked() {
@@ -472,16 +527,25 @@ fn engine_form(ui: &mut egui::Ui, state: &mut AppState, mut form: Form) -> Optio
         }
         ui.label(RichText::new("Ctrl+Enter").size(11.0).color(p.text_faint));
     });
-    if run {
+    if run && insert {
+        match serde_json::from_str::<serde_json::Value>(&form.args) {
+            Ok(args) => {
+                let now = ui.input(|i| i.time);
+                crate::macro_ui::insert_step(state, &form.name, args, now);
+                *keep = false;
+            }
+            Err(e) => form.result = Some(Err(t!("palette-bad-json", "error" => e))),
+        }
+    } else if run {
         form.result = Some(match serde_json::from_str::<serde_json::Value>(&form.args) {
             Ok(args) => {
-                let result = state.session.execute(&form.name, args);
+                let (result, printed) = execute(state, &form.name, args);
                 // What a plugin command printed, above its result.
-                let printed = state.session.take_extension_messages().join("\n");
+                let printed = printed.join("\n");
                 let with = |s: String| if printed.is_empty() { s } else { format!("{printed}\n\n{s}") };
                 match result {
                     Ok(out) => Ok(with(serde_json::to_string_pretty(&out).unwrap_or_default())),
-                    Err(e) => Err(with(e.message)),
+                    Err(message) => Err(with(message)),
                 }
             }
             Err(e) => Err(t!("palette-bad-json", "error" => e)),

@@ -308,7 +308,8 @@ fn the_imperial_scene_writes_inches() {
         "Eletrocalha 8\"×4\"",
         "Porta de giro 2'-8\" x 6'-8\"",
         "Porta-janela 2 folhas 5'-0\" x 6'-8\" (2)",
-        "CW Ø1/2\"",
+        // The template's 1/2" Sch 40 pipe is 0.840" outside (its series row), shown as 13/16".
+        "CW Ø13/16\"",
         "8\"×4\"",
         "8\"×8\"",
         "36\"×36\"",
@@ -398,10 +399,13 @@ fn the_metric_scene_reads_as_before() {
         ";Ø 10,0 mm;2;3,00;6,00;3,70 kg;",
         ";0,20 m × 0,20 m;Rect 20x20;96,00 kg/m;3,00;0,120 m³;",
         ";1,00 m × 1,00 m;;1,00 m²;0,40;0,400 m³;",
-        ";Ø 20 mm;3,05;CW;0,0 %;",
+        ";Ø 20 mm;Ø 17,0 mm;Tubo PVC soldável;20 mm;3,05;3,05;CW;0,0 %;",
         ";Descida;Ø 8,0 mm;",
         ";1,20;8,3 %;",
-        ";;22;;17,60;5,48 kg;",
+        // The rebar totals: 2 bars of 3 m (3.70 kg) and 20 stirrups of 5 mm, each around a
+        // 0.145 m square and closed by two 135° hooks (2 x (3/4 pi x 0.01 + 0.05) m): 20 x
+        // 0.7271 = 14.54 m, 2.24 kg (they were 11.60 m and 1.79 kg without the hooks).
+        ";;22;;20,54;5,94 kg;",
     ] {
         assert!(within(want), "{want}");
     }

@@ -53,6 +53,8 @@ pub struct Palette {
     pub matte: Color32,
     /// Text and marks drawn on [`Palette::matte`].
     pub matte_text: Color32,
+    /// The command names of a macro in the macro editor.
+    pub syntax_command: Color32,
     /// Whether this is a dark theme (egui base visuals).
     pub dark: bool,
 }
@@ -83,6 +85,7 @@ pub const LIGHT: Palette = Palette {
     icon_tint: Color32::from_rgb(0x1F, 0x6F, 0xEB),
     matte: Color32::from_rgb(0x2B, 0x2D, 0x31),
     matte_text: Color32::from_rgb(0xA8, 0xAD, 0xB4),
+    syntax_command: Color32::from_rgb(0x7A, 0x3E, 0xB1),
     dark: false,
 };
 
@@ -112,6 +115,7 @@ pub const DARK: Palette = Palette {
     icon_tint: Color32::from_rgb(0x6A, 0xA2, 0xFA),
     matte: Color32::from_rgb(0x14, 0x16, 0x19),
     matte_text: Color32::from_rgb(0x9A, 0xA0, 0xA8),
+    syntax_command: Color32::from_rgb(0xC3, 0x9B, 0xF0),
     dark: true,
 };
 
@@ -310,14 +314,18 @@ fn text_styles(scale: f32) -> std::collections::BTreeMap<TextStyle, FontId> {
 fn fonts() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     fonts.font_data.insert(
-        "inter".into(),
-        Arc::new(FontData::from_static(include_bytes!("../../../assets/fonts/Inter-Regular.ttf"))),
+        "plex-sans".into(),
+        Arc::new(FontData::from_static(include_bytes!("../../../assets/fonts/IBMPlexSans-Regular.ttf"))),
     );
     fonts.font_data.insert(
-        "inter-semibold".into(),
-        Arc::new(FontData::from_static(include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf"))),
+        "plex-sans-semibold".into(),
+        Arc::new(FontData::from_static(include_bytes!("../../../assets/fonts/IBMPlexSans-SemiBold.ttf"))),
     );
-    // Thai from Sarabun (bundled, SIL OFL), right after Inter.
+    fonts.font_data.insert(
+        "plex-mono".into(),
+        Arc::new(FontData::from_static(include_bytes!("../../../assets/fonts/IBMPlexMono-Regular.ttf"))),
+    );
+    // Thai from Sarabun (bundled, SIL OFL), right after IBM Plex Sans.
     fonts.font_data.insert(
         "sarabun".into(),
         Arc::new(FontData::from_static(include_bytes!("../../../assets/fonts/Sarabun-Regular.ttf"))),
@@ -326,12 +334,13 @@ fn fonts() -> FontDefinitions {
         "sarabun-semibold".into(),
         Arc::new(FontData::from_static(include_bytes!("../../../assets/fonts/Sarabun-SemiBold.ttf"))),
     );
-    // Inter first; egui's bundled fonts stay as fallbacks for symbols and emoji.
+    // IBM Plex first; egui's bundled fonts stay as fallbacks for symbols and emoji.
+    fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "plex-mono".into());
     let proportional = fonts.families.entry(FontFamily::Proportional).or_default();
     let fallbacks: Vec<String> = proportional.clone();
-    proportional.insert(0, "inter".into());
+    proportional.insert(0, "plex-sans".into());
     proportional.insert(1, "sarabun".into());
-    let mut semibold_family = vec!["inter-semibold".to_string(), "sarabun-semibold".to_string()];
+    let mut semibold_family = vec!["plex-sans-semibold".to_string(), "sarabun-semibold".to_string()];
     semibold_family.extend(fallbacks);
     // Monospace keeps its own Latin face; Thai letters come from Sarabun.
     if let Some(mono) = fonts.families.get_mut(&FontFamily::Monospace) {

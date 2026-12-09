@@ -35,6 +35,8 @@ pub struct View3DState {
     select_start: Option<egui::Pos2>,
     /// Snap points and previews of the modify tools.
     pub(crate) picks: crate::modify3d::PickCache,
+    /// The ghost of the opening being placed.
+    pub(crate) place: crate::place3d::Cache,
     /// The view's sun: the light and the sun path drawn over the image.
     sun: crate::sun_overlay::SunView,
     /// Size of the viewport in pixels when last drawn (the render window's *View size*).
@@ -44,7 +46,7 @@ pub struct View3DState {
 /// Cameras kept for "previous" and "next".
 const HISTORY: usize = 50;
 /// Half the vertical field of view.
-const HALF_FOV_DEG: f64 = 22.5;
+pub(crate) const HALF_FOV_DEG: f64 = 22.5;
 
 /// Smooth turn of the camera to new angles.
 #[derive(Debug, Clone, Copy)]
@@ -77,6 +79,7 @@ impl View3DState {
             region_start: None,
             select_start: None,
             picks: Default::default(),
+            place: Default::default(),
             sun: Default::default(),
             pixel_size: None,
         }
@@ -401,14 +404,62 @@ pub fn fit_camera(camera: &mut CameraState, geom: &cc_geom::ModelGeometry, aspec
     let Some((lo, hi)) = geom.bounds() else { return };
     camera.target = (lo + hi) * 0.5;
     let radius = ((hi - lo).length() * 0.5).max(1.0);
-    // The narrower of the vertical (45°) and horizontal fields of view limits the fit.
+    // The narrower of the vertical (45°) and horizontal fields of view limits the fit:
+    // the model's sphere inside the cone, or (orthographic) inside the height seen.
     let half_v = HALF_FOV_DEG.to_radians();
     let half_h = (half_v.tan() * aspect as f64).atan();
-    camera.distance = radius / half_v.min(half_h).sin() * 1.05;
+    let half = half_v.min(half_h);
+    camera.distance = if camera.is_orthographic() { radius / half.tan() } else { radius / half.sin() } * 1.05;
+}
+
+/// The live camera of 3D view `view` (what its viewport shows), else the
+/// one saved in the view.
+fn live_camera(state: &AppState, view: ViewId) -> Option<CameraState> {
+    match state.view3d.get(&view) {
+        Some(v3) => Some(v3.camera),
+        None => match state.project().view(view).map(|v| &v.kind) {
+            Some(ViewKind::ThreeD { camera, .. }) => Some(*camera),
+            _ => None,
+        },
+    }
+}
+
+/// Switch 3D view `view` to `projection` (`view_set`, one undo step). The
+/// live camera is kept first, so only the projection changes; the height
+/// seen at the target stays (see [`CameraState::view_height`]).
+pub fn set_projection(state: &mut AppState, view: ViewId, projection: cc_core::CameraProjection) {
+    let Some(live) = live_camera(state, view) else { return };
+    state.session.set_view_camera(view, live);
+    if let Some(v3) = state.view3d.get_mut(&view) {
+        v3.camera_dirty = false;
+    }
+    crate::engine_edit::view(state, view, None, |v| {
+        if let ViewKind::ThreeD { camera, .. } = &mut v.kind {
+            camera.projection = projection;
+        }
+    });
+}
+
+/// Switch 3D view `view` between perspective and orthographic projection.
+pub fn toggle_projection(state: &mut AppState, view: ViewId) {
+    if let Some(live) = live_camera(state, view) {
+        set_projection(state, view, live.projection.toggled());
+    }
+}
+
+/// Save `home` as the camera the home of 3D view `view` goes back to, or
+/// (`None`) go back to the default view (`view_set`, one undo step).
+pub fn set_home(state: &mut AppState, view: ViewId, home: Option<CameraState>) {
+    crate::engine_edit::view(state, view, None, |v| {
+        if let ViewKind::ThreeD { home: h, .. } = &mut v.kind {
+            *h = home;
+        }
+    });
 }
 
 pub fn show(ui: &mut Ui, state: &mut AppState, view_id: ViewId, render_state: Option<&egui_wgpu::RenderState>) {
-    let Some(ViewKind::ThreeD { camera, analytical, rebar }) = state.project().view(view_id).map(|v| v.kind.clone())
+    let Some(ViewKind::ThreeD { camera, home, analytical, rebar }) =
+        state.project().view(view_id).map(|v| v.kind.clone())
     else {
         return;
     };
@@ -431,12 +482,19 @@ pub fn show(ui: &mut Ui, state: &mut AppState, view_id: ViewId, render_state: Op
     let geom = state.session.geom_for(view_id);
     let v3 = state.view3d.entry(view_id).or_insert_with(|| {
         let mut v = View3DState::new(camera);
-        if geom.bounds().is_some() && camera == CameraState::default() {
+        if geom.bounds().is_some() && camera.is_unmoved() {
             fit_camera(&mut v.camera, geom, aspect);
             v.auto_fit = Some((v.camera, aspect));
         }
         v
     });
+    // The projection is the view's (an edit, undone as one); the rest is the live camera.
+    if v3.camera.projection != camera.projection {
+        v3.camera.projection = camera.projection;
+        if let Some((fitted, _)) = &mut v3.auto_fit {
+            fitted.projection = camera.projection;
+        }
+    }
     if v3.fit_requested {
         fit_camera(&mut v3.camera, geom, aspect);
         v3.auto_fit = Some((v3.camera, aspect));
@@ -515,12 +573,16 @@ pub fn show(ui: &mut Ui, state: &mut AppState, view_id: ViewId, render_state: Op
 
     // Picking (the Demolish tool takes the clicked element instead, once the view state is released).
     let mut demolish_pick = None;
-    let mut opening_pick = None;
     let mut attach_pick = None;
     let mut paint_pick = None;
-    // The modify tools that work in 3D take the clicks themselves (see `modify3d`).
-    let modifying = crate::modify3d::works_in_3d(&state.tool);
-    if resp.clicked()
+    let mut form_pick = None;
+    let mut menu_pick = None;
+    // The modify tools that work in 3D take the clicks themselves (see
+    // `modify3d`), as do the tools that place there (see `place3d`).
+    let modifying = crate::modify3d::works_in_3d(&state.tool) || crate::place3d::works_in_3d(&state.tool);
+    // A right click (not a drag, which pans) with the Select tool opens the selection's menu.
+    let menu_click = resp.secondary_clicked() && state.tool == crate::tools::Tool::Select;
+    if (resp.clicked() || menu_click)
         && !zooming
         && !modifying
         && let Some(pos) = resp.interact_pointer_pos()
@@ -543,21 +605,18 @@ pub fn show(ui: &mut Ui, state: &mut AppState, view_id: ViewId, render_state: Op
             (cc_geom::pad::pad_at(project, id, hit.truncate()).unwrap_or(id), t)
         });
         let demolishing = state.tool == crate::tools::Tool::Demolish;
-        let placing = matches!(state.tool, crate::tools::Tool::Hosted { .. });
         let attaching = state.tool == crate::tools::Tool::AttachTop;
+        let form_picking = matches!(state.tool, crate::tools::Tool::Pick { .. });
         let painting = match state.tool {
             crate::tools::Tool::Paint { remove } => Some(remove),
             _ => None,
         };
         match picked {
+            _ if menu_click => menu_pick = Some(picked.map(|(id, _)| id)),
             _ if painting.is_some() => paint_pick = painting.map(|remove| (remove, picked.map(|(id, _)| id), ray)),
             _ if demolishing => demolish_pick = Some(picked.map(|(id, _)| id)),
             _ if attaching => attach_pick = Some(picked.map(|(id, _)| id)),
-            Some((id, t)) if placing && project.element(id).is_some_and(|e| e.as_wall().is_some()) => {
-                let hit = ray.origin + ray.dir * t;
-                opening_pick = Some((id, glam::DVec2::new(hit.x, hit.y)));
-            }
-            _ if placing => state.message = crate::t!("hint-hosted"),
+            _ if form_picking => form_pick = Some(picked.map(|(id, _)| id)),
             Some((id, _)) if ctrl => {
                 if !state.selection.remove(&id) {
                     state.selection.insert(id);
@@ -589,6 +648,8 @@ pub fn show(ui: &mut Ui, state: &mut AppState, view_id: ViewId, render_state: Op
         None => None,
     };
     renderer.set_light(light);
+    let shading = state.session.doc.project.view(view_id).map(|v| v.shading).unwrap_or_default();
+    renderer.set_shading(shading);
     let ppp = ui.ctx().pixels_per_point();
     let size = [(rect.width() * ppp).round() as u32, (rect.height() * ppp).round() as u32];
     v3.pixel_size = Some(size);
@@ -643,7 +704,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState, view_id: ViewId, render_state: Op
         }
     }
     let north = state.session.doc.project.info.site.as_ref().map_or(glam::DVec2::Y, |s| s.north());
-    let cube = crate::view_cube::show(ui, rect, &v3.camera, north);
+    let cube = crate::view_cube::show(ui, rect, &v3.camera, north, home.is_some());
     if cube.look_from.is_some() || cube.home {
         v3.remember();
     }
@@ -653,9 +714,19 @@ pub fn show(ui: &mut Ui, state: &mut AppState, view_id: ViewId, render_state: Op
         ui.ctx().request_repaint();
     }
     if cube.home {
-        let home = CameraState::default();
-        fit_camera(&mut v3.camera, state.session.geom_for(view_id), aspect);
-        v3.turn_to(home.yaw_deg, home.pitch_deg, now);
+        // The saved home, else the default angles framing the model.
+        let to = match home {
+            Some(saved) => {
+                v3.camera.target = saved.target;
+                v3.camera.distance = saved.distance;
+                saved
+            }
+            None => {
+                fit_camera(&mut v3.camera, state.session.geom_for(view_id), aspect);
+                CameraState::default()
+            }
+        };
+        v3.turn_to(to.yaw_deg, to.pitch_deg, now);
         ui.ctx().request_repaint();
     }
     if let Some(d) = cube.orbit {
@@ -673,14 +744,19 @@ pub fn show(ui: &mut Ui, state: &mut AppState, view_id: ViewId, render_state: Op
     let nav = v3.nav();
     let camera_now = v3.camera;
     if modifying && !zooming {
-        crate::modify3d::handle(ui, &resp, &painter, state, view_id, crate::modify3d::Frame::new(rect, camera_now));
-    }
-    if let Some((wall, point)) = opening_pick {
-        let tool = state.tool.clone();
-        crate::tools::place_opening_3d(state, &tool, wall, point);
+        let frame = crate::modify3d::Frame::new(rect, camera_now);
+        crate::modify3d::handle(ui, &resp, &painter, state, view_id, frame);
+        crate::place3d::handle(ui, &resp, &painter, state, view_id, frame);
     }
     if let Some(picked) = attach_pick {
         crate::modify::attach_pick(state, picked);
+    }
+    if let Some(picked) = menu_pick {
+        let hit: Vec<_> = picked.into_iter().collect();
+        crate::context_menu::picked(state, view_id, &hit);
+    }
+    if let Some(picked) = form_pick {
+        crate::plugin_form::picked_element(state, picked);
     }
     if let Some((remove, picked, ray)) = paint_pick {
         crate::paint_ui::pick(state, view_id, remove, picked, ray);
@@ -689,8 +765,18 @@ pub fn show(ui: &mut Ui, state: &mut AppState, view_id: ViewId, render_state: Op
         let ids = crate::phases_dialog::demolishable(state, view_id, picked);
         crate::phases_dialog::demolish(state, view_id, &ids);
     }
+    if let Some(projection) = cube.projection {
+        set_projection(state, view_id, projection);
+    }
+    match cube.save_home {
+        Some(true) => set_home(state, view_id, Some(camera_now)),
+        Some(false) => set_home(state, view_id, None),
+        None => {}
+    }
+    crate::context_menu::show(&resp, state, view_id);
+    crate::context_menu::tool(&resp, state, view_id);
     crate::canvas::temporary_frame(ui, state, rect, view_id);
-    if let Some(cmd) = crate::canvas::view_toolbar(ui, state.zoom_default, rect, view_id, None, nav) {
+    if let Some(cmd) = crate::canvas::view_toolbar(ui, state, rect, view_id, nav) {
         crate::canvas::zoom(state, view_id, cmd, 1.0);
         ui.ctx().request_repaint();
     }

@@ -13,7 +13,7 @@ fn load(text: &str) -> Project {
     cc_core::from_ron(text).unwrap()
 }
 
-fn round_trip(original: &Project) -> (Project, cc_ifc::ImportReport) {
+pub(crate) fn round_trip(original: &Project) -> (Project, cc_ifc::ImportReport) {
     let text =
         export(original, &ExportOptions { time_stamp: Some("2026-01-01T00:00:00".into()), file_name: "t.ifc".into() });
     import(&text, Project::from_template()).unwrap()
@@ -31,10 +31,11 @@ fn close2(a: DVec2, b: DVec2, tol: f64, what: &str) {
     assert!(a.distance(b) <= tol, "{what}: {a} vs {b}");
 }
 
-fn check(original: &Project) {
+pub(crate) fn check(original: &Project) {
     let (imported, report) = round_trip(original);
     assert_eq!(report.schema, "IFC4");
     assert_eq!(imported.info.name, original.info.name);
+    assert_eq!(imported.info.number, original.info.number);
     assert_eq!(imported.info.uid, original.info.uid);
     assert_eq!(imported.levels.len(), original.levels.len());
     for (a, b) in original.levels.iter().zip(&imported.levels) {
@@ -256,6 +257,7 @@ fn arc_walls_round_trip() {
                 phase_demolished: None,
                 design_option: None,
                 paints: Vec::new(),
+                plugin_data: Default::default(),
             })
         };
         let arc = Wall { start: DVec2::new(4.0, 0.0), end: DVec2::new(-4.0, 0.0), bulge: 1.0, ..Default::default() };
@@ -350,6 +352,7 @@ fn framed_beams_round_trip() {
                 phase_demolished: None,
                 design_option: None,
                 paints: Vec::new(),
+                plugin_data: Default::default(),
             });
         };
         let column = Column {
@@ -359,6 +362,7 @@ fn framed_beams_round_trip() {
             height: 3.0,
             top: WallTop::Unconnected,
             structural: true,
+            base_support: Default::default(),
         };
         add(e, Category::Column, ElementKind::Column(column));
         add(e, Category::Beam, ElementKind::Beam(Beam::new(DVec2::ZERO, DVec2::new(4.0, 0.0), 3.0)));
@@ -414,6 +418,7 @@ fn arc_beams_round_trip() {
                 phase_demolished: None,
                 design_option: None,
                 paints: Vec::new(),
+                plugin_data: Default::default(),
             });
             id
         };
@@ -425,6 +430,7 @@ fn arc_beams_round_trip() {
                 height: 3.0,
                 top: WallTop::Unconnected,
                 structural: true,
+                base_support: Default::default(),
             };
             add(e, Category::Column, ElementKind::Column(column));
         }
@@ -485,6 +491,7 @@ fn floor_openings_and_foundation_slabs_round_trip() {
             phase_demolished: None,
             design_option: None,
             paints: Vec::new(),
+            plugin_data: Default::default(),
         };
         project.elements.insert(id, e);
     }
@@ -608,6 +615,7 @@ fn lightning_protection_and_cabling_export_with_their_classes() {
                 phase_demolished: None,
                 design_option: None,
                 paints: Vec::new(),
+                plugin_data: Default::default(),
             });
             id
         };
@@ -844,8 +852,12 @@ fn curtain_project() -> Project {
         system.vertical = CurtainGrid { layout: GridLayout::FixedDistance, spacing: 1.0, ..Default::default() };
         system.horizontal = CurtainGrid { layout: GridLayout::FixedNumber, count: 2, ..Default::default() };
         let type_id = ElementTypeId(e.alloc_id());
-        let data =
-            TypeData::Wall { layers: Vec::new(), function: cc_core::WallFunction::Exterior, curtain: Some(system) };
+        let data = TypeData::Wall {
+            layers: Vec::new(),
+            function: cc_core::WallFunction::Exterior,
+            curtain: Some(system),
+            structural: false,
+        };
         e.add_type(ElementType {
             id: type_id,
             name: "Glazing".into(),
@@ -868,6 +880,7 @@ fn curtain_project() -> Project {
                 phase_demolished: None,
                 design_option: None,
                 paints: Vec::new(),
+                plugin_data: Default::default(),
             });
         };
         add(e, plain, Wall { start: DVec2::new(0.0, 0.0), end: DVec2::new(10.0, 0.0), ..Default::default() });
@@ -1030,6 +1043,7 @@ fn window_operations_round_trip() {
                 phase_demolished: None,
                 design_option: None,
                 paints: Vec::new(),
+                plugin_data: Default::default(),
             })
         };
         let wall_type = e.project().default_type(Category::Wall).unwrap();
@@ -1093,6 +1107,7 @@ fn door_operations_round_trip() {
                 phase_demolished: None,
                 design_option: None,
                 paints: Vec::new(),
+                plugin_data: Default::default(),
             })
         };
         let wall_type = e.project().default_type(Category::Wall).unwrap();
@@ -1167,6 +1182,7 @@ fn clashing_type_names_import_as_one_type() {
                 phase_demolished: None,
                 design_option: None,
                 paints: Vec::new(),
+                plugin_data: Default::default(),
             })
         };
         let wall_type = e.project().default_type(Category::Wall).unwrap();
@@ -1292,6 +1308,7 @@ fn profiles_project() -> Project {
                 height: 3.0,
                 top: WallTop::Unconnected,
                 structural: true,
+                base_support: Default::default(),
             };
             let beam = Beam::new(DVec2::new(x, 10.0), DVec2::new(x + 4.0, 10.0 + 0.5 * (i % 2) as f64), 3.0);
             for (type_name, data, kind) in [
@@ -1319,6 +1336,7 @@ fn profiles_project() -> Project {
                     phase_demolished: None,
                     design_option: None,
                     paints: Vec::new(),
+                    plugin_data: Default::default(),
                 });
             }
         }
@@ -1399,7 +1417,8 @@ fn profiles_round_trip() {
         assert_eq!(bdef.name, def.name, "profile name of {}", t.name);
         assert_eq!(bdef.material, def.material, "profile material of {}", t.name);
         let mirrored = def.name.ends_with("mirrored");
-        if parametric.contains(&def.shape.code()) && !mirrored {
+        // An annular sector is written with its arcs and read back as one.
+        if (parametric.contains(&def.shape.code()) || def.shape.code() == "annular_sector") && !mirrored {
             assert_eq!(bdef.shape, def.shape, "shape of {}", t.name);
         } else {
             assert!(matches!(bdef.shape, ProfileShape::Sketch(_)), "{} is a sketch: {:?}", t.name, bdef.shape);
@@ -1483,6 +1502,7 @@ fn add_plain(p: &mut Project, type_id: cc_core::ElementTypeId, kind: ElementKind
         phase_demolished: None,
         design_option: None,
         paints: Vec::new(),
+        plugin_data: Default::default(),
     };
     p.elements.insert(id, e);
     id
@@ -1515,6 +1535,7 @@ fn a_column_without_a_section_keeps_its_box_and_material() {
         height: 3.0,
         top: cc_core::WallTop::Unconnected,
         structural: true,
+        base_support: Default::default(),
     };
     add_plain(&mut p, tid, ElementKind::Column(column));
     let text = export(&p, &ExportOptions::default());

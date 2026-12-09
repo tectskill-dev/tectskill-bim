@@ -315,6 +315,11 @@ pub(crate) fn axis_of(state: &AppState, id: ElementId) -> Option<(DVec2, DVec2)>
             let arc = w.arc()?;
             Some((arc.center, arc.point(arc.length() / 2.0)))
         }
+        // A spline wall is an axis only when it runs straight (its chord would mislead).
+        ElementKind::Wall(w) if w.spline.is_some() => {
+            let straight = w.spline_path()?.min_radius().is_infinite();
+            straight.then(|| state.project().wall_axis(e, w))
+        }
         ElementKind::Wall(w) => Some(state.project().wall_axis(e, w)),
         ElementKind::Grid(g) => Some((g.start, g.end)),
         ElementKind::Beam(b) => Some((b.start, b.end)),
@@ -379,6 +384,11 @@ pub(crate) fn apply_mirror(state: &mut AppState, targets: &BTreeSet<ElementId>, 
     finish(state, if copy { result } else { ids });
 }
 
+/// The location line of spline wall `id`, flattened.
+fn spline_path(state: &AppState, id: ElementId) -> Option<cc_core::wall_spline::WallPath> {
+    state.project().element(id)?.as_wall()?.spline_path()
+}
+
 /// The linear element (wall, beam, grid) or detail line under the
 /// pointer, and its line (a detail line's chord). Outside plans only
 /// detail lines are picked: the view's coordinates are not the plan's.
@@ -416,16 +426,40 @@ pub(crate) fn align_edge(state: &AppState, id: ElementId, at: DVec2) -> Option<(
     }
 }
 
+/// The active view when it is an elevation or a section (looking level),
+/// where Align works by the lines drawn in it rather than in plan.
+fn level_view(state: &AppState) -> Option<cc_core::ViewId> {
+    use cc_core::ViewKind::*;
+    let view = state.project().view(state.active_view?)?;
+    matches!(view.kind, Elevation { .. } | Section { .. } | InteriorElevation { .. }).then_some(view.id)
+}
+
+/// The line Align uses when `id` is picked at `at` in a 2D view: in an
+/// elevation or a section the drawn line nearest to it, in plan [`align_edge`].
+fn align_edge_2d(state: &AppState, drawing: &Drawing2D, id: ElementId, at: DVec2) -> Option<(DVec2, DVec2)> {
+    match level_view(state) {
+        Some(_) => cc_engine::commands::modify::view_align_line(drawing, id, at),
+        None => align_edge(state, id, at),
+    }
+}
+
 /// The color of Align's reference line.
-const ALIGN_REFERENCE: egui::Color32 = egui::Color32::from_rgb(220, 38, 38);
+pub(crate) const ALIGN_REFERENCE: egui::Color32 = egui::Color32::from_rgb(220, 38, 38);
 
 /// Align's feedback: the line under the pointer that a click picks, and
 /// once the reference is chosen, its line across the view, dashed in red.
-fn align_feedback(painter: &Painter, xf: &Xf, state: &AppState, hovered: Option<ElementId>, raw: DVec2) {
+fn align_feedback(
+    painter: &Painter,
+    xf: &Xf,
+    state: &AppState,
+    drawing: &Drawing2D,
+    hovered: Option<ElementId>,
+    raw: DVec2,
+) {
     let first = state.interaction.targets.first().copied();
     let first_pick = state.interaction.points.first().copied();
     if let (Some(r), Some(rp)) = (first, first_pick)
-        && let Some((a, b)) = align_edge(state, r, rp)
+        && let Some((a, b)) = align_edge_2d(state, drawing, r, rp)
     {
         let reach = (painter.clip_rect().size().length() as f64 / xf.scale.max(1e-9)).max(1.0);
         let d = (b - a).normalize_or_zero() * reach;
@@ -434,24 +468,27 @@ fn align_feedback(painter: &Painter, xf: &Xf, state: &AppState, hovered: Option<
         painter.line_segment([xf.to_screen(a), xf.to_screen(b)], Stroke::new(3.0, ALIGN_REFERENCE));
     }
     if let Some(id) = hovered
-        && let Some((a, b)) = align_edge(state, id, raw)
+        && let Some((a, b)) = align_edge_2d(state, drawing, id, raw)
     {
         painter.line_segment([xf.to_screen(a), xf.to_screen(b)], Stroke::new(3.0, PREVIEW));
     }
 }
 
-/// Align `id` (picked at `pick`) onto `reference` (picked at `reference_pick`), in plan.
+/// Align `id` (picked at `pick`) onto `reference` (picked at
+/// `reference_pick`): plan points, or points of `view` (an elevation or a section).
 pub(crate) fn align_command(
     id: ElementId,
     pick: DVec2,
     reference: ElementId,
     reference_pick: DVec2,
+    view: Option<cc_core::ViewId>,
 ) -> cmd::ElementAlign {
     cmd::ElementAlign {
         id: id.0,
         reference: reference.0,
         pick: Some(pick.to_array()),
         reference_pick: Some(reference_pick.to_array()),
+        view: view.map(|v| cc_engine::Ref::Id(v.0)),
     }
 }
 
@@ -553,6 +590,23 @@ pub fn detach_tops(state: &mut AppState) {
     }
 }
 
+/// Flip Walls: swap the exterior and interior sides of the selected walls
+/// (`wall_flip`, one undo step); an error goes to the status bar.
+pub fn flip_walls(state: &mut AppState) {
+    let walls: Vec<u64> = state
+        .selection
+        .iter()
+        .filter(|id| state.project().element(**id).is_some_and(|e| e.as_wall().is_some()))
+        .map(|id| id.0)
+        .collect();
+    if walls.is_empty() {
+        return;
+    }
+    if crate::actions::run_command(state, cmd::WallFlip { walls }).is_some() {
+        state.message = t!("msg-walls-flipped");
+    }
+}
+
 /// A click of the join tool on `hovered` (a joinable element or nothing):
 /// the first pick stays, each further one is joined with it (or unjoined).
 pub(crate) fn join_pick(state: &mut AppState, hovered: Option<ElementId>, unjoin: bool) {
@@ -580,6 +634,97 @@ pub(crate) fn join_pick(state: &mut AppState, hovered: Option<ElementId>, unjoin
     }
 }
 
+/// Whether `id` is a roof (the only elements Join Roof picks).
+pub fn is_roof(state: &AppState, id: ElementId) -> bool {
+    matches!(state.project().element(id).map(|e| &e.kind), Some(ElementKind::Roof(_)))
+}
+
+/// The selected roofs joined to another (what Unjoin Roof acts on).
+pub fn joined_roofs(state: &AppState) -> Vec<ElementId> {
+    let joined = |id: &ElementId| matches!(state.project().element(*id).map(|e| &e.kind), Some(ElementKind::Roof(r)) if r.join_to.is_some());
+    state.selection.iter().copied().filter(joined).collect()
+}
+
+/// The prompt of Join Roof: the wing first, then the roof it meets.
+pub fn roof_join_hint(state: &AppState) -> &'static str {
+    if state.interaction.targets.is_empty() { "hint-roof-join-first" } else { "hint-roof-join-second" }
+}
+
+/// Join Roof: one roof selected is taken as the wing, and the tool goes
+/// straight to the roof it meets.
+pub fn start_roof_join(state: &mut AppState) {
+    let roofs: Vec<ElementId> = state.selection.iter().copied().filter(|id| is_roof(state, *id)).collect();
+    state.set_tool(Tool::JoinRoof);
+    if let [wing] = roofs[..] {
+        state.interaction.targets = vec![wing];
+    }
+    state.message = crate::i18n::tr(roof_join_hint(state));
+}
+
+/// A click of Join Roof on `hovered` (a roof, or nothing): the first pick
+/// is the wing, the second the roof it meets, and they are joined; the tool
+/// then waits for the next wing.
+pub(crate) fn roof_join_pick(state: &mut AppState, hovered: Option<ElementId>) {
+    let Some(id) = hovered.filter(|id| is_roof(state, *id)) else {
+        state.message = crate::i18n::tr(roof_join_hint(state));
+        return;
+    };
+    match state.interaction.targets.first().copied() {
+        None => state.interaction.targets = vec![id],
+        Some(wing) if wing == id => {}
+        Some(wing) => {
+            let join = cc_engine::commands::roof_join::RoofJoin { roof: wing.0, to: id.0 };
+            if crate::actions::run_command(state, join).is_some() {
+                state.interaction.targets.clear();
+                state.message = t!("msg-roof-joined");
+            }
+            return;
+        }
+    }
+    state.message = crate::i18n::tr(roof_join_hint(state));
+}
+
+/// Esc in Join Roof steps back from the second pick to the first; returns
+/// whether it did (otherwise Esc leaves the tool).
+pub fn roof_join_escape(state: &mut AppState) -> bool {
+    if state.tool != Tool::JoinRoof || state.interaction.targets.is_empty() {
+        return false;
+    }
+    state.interaction.targets.clear();
+    state.message = crate::i18n::tr(roof_join_hint(state));
+    true
+}
+
+/// The Join Roof tool in a 2D view: the roof under the pointer is
+/// highlighted (with the wing picked), and clicks pick roofs.
+pub fn roof_join_tool(resp: &Response, painter: &Painter, state: &mut AppState, xf: &Xf, drawing: &Drawing2D) {
+    let Some(raw) = resp.hover_pos().map(|p| xf.to_world(p)) else { return };
+    let hovered = drawing.hit_test(raw, 6.0 / xf.scale).filter(|id| is_roof(state, *id));
+    let mut lit: BTreeSet<ElementId> = state.interaction.targets.first().copied().into_iter().collect();
+    lit.extend(hovered);
+    paint_ghost(painter, xf, drawing, &lit, &PlanTransform::IDENTITY);
+    if resp.clicked() {
+        roof_join_pick(state, hovered);
+    }
+}
+
+/// Unjoin Roof: the selected roofs are unjoined from the roofs they were
+/// joined to, in one undo step.
+pub fn unjoin_roofs(state: &mut AppState) {
+    let roofs = joined_roofs(state);
+    if roofs.is_empty() {
+        return;
+    }
+    let depth = state.session.doc.undo_depth();
+    for roof in roofs {
+        let unjoin = cc_engine::commands::roof_join::RoofUnjoin { roof: roof.0 };
+        if crate::actions::run_command(state, unjoin).is_none() {
+            break;
+        }
+    }
+    state.session.doc.squash_since(depth, t!("tx-roof-unjoin"));
+}
+
 /// Trim/extend to corner or to a reference, split, offset and align.
 fn pick_tool(resp: &Response, painter: &Painter, state: &mut AppState, xf: &Xf, drawing: &Drawing2D, tool: &Tool) {
     let Some(raw) = resp.hover_pos().map(|p| xf.to_world(p)) else { return };
@@ -597,7 +742,7 @@ fn pick_tool(resp: &Response, painter: &Painter, state: &mut AppState, xf: &Xf, 
     lit.extend(hovered_id);
     paint_ghost(painter, xf, drawing, &lit, &PlanTransform::IDENTITY);
     if *tool == Tool::Align {
-        align_feedback(painter, xf, state, hovered_id, raw);
+        align_feedback(painter, xf, state, drawing, hovered_id, raw);
     }
     let clicked = resp.clicked();
     // Pinned elements are not edited (offset only copies, so it may pick them).
@@ -633,7 +778,7 @@ fn pick_tool(resp: &Response, painter: &Painter, state: &mut AppState, xf: &Xf, 
                             state,
                             cmd::TrimCorner { a: a.0, pick_a: pick_a.to_array(), b: id.0, pick_b: raw.to_array() },
                         ),
-                        Tool::Align => report(state, align_command(id, raw, a, pick_a)),
+                        Tool::Align => report(state, align_command(id, raw, a, pick_a, level_view(state))),
                         _ => report(state, cmd::TrimExtend { id: id.0, pick: raw.to_array(), reference: a.0 }),
                     }
                     // Trim/extend keeps its reference for more elements.
@@ -651,11 +796,21 @@ fn pick_tool(resp: &Response, painter: &Painter, state: &mut AppState, xf: &Xf, 
             if crate::detail_ui::split_pick(painter, xf, state, id, raw, clicked) {
                 return;
             }
-            let dir = (b - a).normalize_or_zero();
-            let p = a + dir * (raw - a).dot(dir);
-            let n = dir.perp() * (8.0 / xf.scale);
+            // A spline wall splits at the point of its curve nearest the pointer.
+            let (p, n, along) = match spline_path(state, id) {
+                Some(path) => {
+                    let u = path.locate(raw).0.clamp(0.0, path.length());
+                    (path.at(u, 0.0), path.normal(u), u)
+                }
+                None => {
+                    let dir = (b - a).normalize_or_zero();
+                    let p = a + dir * (raw - a).dot(dir);
+                    (p, dir.perp(), a.distance(p))
+                }
+            };
+            let n = n * (8.0 / xf.scale);
             painter.line_segment([xf.to_screen(p - n), xf.to_screen(p + n)], Stroke::new(2.0, PREVIEW));
-            label(painter, xf.to_screen(p), format::length(a.distance(p)));
+            label(painter, xf.to_screen(p), format::length(along));
             if clicked {
                 report(state, cmd::ElementSplit { id: id.0, point: p.to_array() });
             }
@@ -681,16 +836,22 @@ fn pick_tool(resp: &Response, painter: &Painter, state: &mut AppState, xf: &Xf, 
             if crate::detail_ui::offset_pick(painter, xf, state, id, raw, distance, clicked) {
                 return;
             }
-            let n = (b - a).normalize_or_zero().perp();
-            let side = if (raw - a).dot(n) >= 0.0 { 1.0 } else { -1.0 };
-            let d = state.modify.offset.abs() * side;
-            let (oa, ob) = (a + n * d, b + n * d);
-            painter.extend(egui::Shape::dashed_line(
-                &[xf.to_screen(oa), xf.to_screen(ob)],
-                Stroke::new(1.5, PREVIEW),
-                8.0,
-                4.0,
-            ));
+            // A spline wall's copy follows its curve, on the side of the pointer.
+            let (d, line) = match spline_path(state, id) {
+                Some(path) => {
+                    let side = if path.locate(raw).1 >= 0.0 { 1.0 } else { -1.0 };
+                    let d = state.modify.offset.abs() * side;
+                    (d, path.offset(d).map(|o| o.points().to_vec()).unwrap_or_default())
+                }
+                None => {
+                    let n = (b - a).normalize_or_zero().perp();
+                    let side = if (raw - a).dot(n) >= 0.0 { 1.0 } else { -1.0 };
+                    let d = state.modify.offset.abs() * side;
+                    (d, vec![a + n * d, b + n * d])
+                }
+            };
+            let line: Vec<egui::Pos2> = line.iter().map(|q| xf.to_screen(*q)).collect();
+            painter.extend(egui::Shape::dashed_line(&line, Stroke::new(1.5, PREVIEW), 8.0, 4.0));
             if clicked {
                 report(state, cmd::ElementOffset { id: id.0, distance: d });
             }

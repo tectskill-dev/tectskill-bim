@@ -906,22 +906,22 @@ fn the_showcase_macro_builds_its_project() {
     assert_eq!([count(&mut s, "wall"), count(&mut s, "door"), count(&mut s, "room")], [13, 5, 5]);
     assert!(count(&mut s, "rebar") > 0 && count(&mut s, "pipe") > 0 && count(&mut s, "conduit") > 0);
     let get = |s: &mut Session, id: u64| run(s, "element_get", json!({"id": id}));
-    assert!(get(&mut s, 110)["params"]["bulge"].as_f64().unwrap() > 0.0, "the arc wall");
+    assert!(get(&mut s, 125)["params"]["bulge"].as_f64().unwrap() > 0.0, "the arc wall");
     // Its strip footing follows the arc (#22).
     let foundations = run(&mut s, "elements_list", json!({"category": "foundation"}));
     let ids: Vec<u64> = foundations.as_array().unwrap().iter().map(|f| f["id"].as_u64().unwrap()).collect();
     assert!(ids.iter().any(|&f| get(&mut s, f)["params"]["shape"]["Strip"]["bulge"].as_f64().is_some_and(|b| b > 0.0)));
-    assert!(get(&mut s, 129)["params"]["shape"]["Hip"].is_object(), "the hip roof");
-    assert_eq!(get(&mut s, 107)["phase_demolished"]["id"], 86, "the demolished partition");
-    assert_eq!(get(&mut s, 260)["type"]["id"], 62, "the distribution board");
+    assert!(get(&mut s, 144)["params"]["shape"]["Hip"].is_object(), "the hip roof");
+    assert_eq!(get(&mut s, 122)["phase_demolished"]["id"], 86, "the demolished partition");
+    assert_eq!(get(&mut s, 275)["type"]["id"], 62, "the distribution board");
     let views = run(&mut s, "views_list", json!({}));
     let view = |id: u64| views.as_array().unwrap().iter().find(|v| v["id"] == id).map(|v| v["name"].clone());
-    assert_eq!(view(347), Some(json!("Board diagram")));
-    assert_eq!(view(355), Some(json!("3D North-east")));
-    let loads = run(&mut s, "circuit_loads", json!({"panel": 260}));
+    assert_eq!(view(364), Some(json!("Board diagram")));
+    assert_eq!(view(372), Some(json!("3D North-east")));
+    let loads = run(&mut s, "circuit_loads", json!({"panel": 275}));
     assert!(loads.to_string().contains("Kitchen and bath outlets"));
-    for filter in [354, 356] {
-        assert!(run(&mut s, "filter_elements", json!({"filter": filter, "view": 353}))["count"].as_u64().unwrap() > 0);
+    for filter in [371, 373] {
+        assert!(run(&mut s, "filter_elements", json!({"filter": filter, "view": 370}))["count"].as_u64().unwrap() > 0);
     }
 }
 
@@ -1350,12 +1350,12 @@ fn slabs_join_their_supports_and_the_analytical_model() {
     // Running it again joins nothing new.
     assert_eq!(run(&mut s, "slab_join_supports", json!({}))["joined"], json!([]));
 
-    // The analytical model: the beam between the column axes, splitting both columns.
+    // The analytical model: the beam between the column axes, where both columns end.
     let m = run(&mut s, "analytical_model", json!({}));
     let members = m["members"].as_array().unwrap();
     let of = |id: u64| members.iter().filter(|x| x["element"] == json!(id)).count();
     assert_eq!(of(beam), 1);
-    assert_eq!(members.iter().filter(|x| x["kind"] == json!("column")).count(), 4, "{m}");
+    assert_eq!(members.iter().filter(|x| x["kind"] == json!("column")).count(), 2, "{m}");
     let node = |i: &Value| m["nodes"][i.as_u64().unwrap() as usize].clone();
     let main = members.iter().find(|x| x["element"] == json!(beam)).unwrap();
     assert_eq!((node(&main["start"])["x"].clone(), node(&main["end"])["x"].clone()), (json!(0.0), json!(6.0)));
@@ -1392,12 +1392,17 @@ fn reinforcement_of_beams_and_columns() {
     // 10 mm bars weigh 0.617 kg/m.
     let weight = bottom["derived"]["weight"].as_f64().unwrap();
     assert!((weight - 2.0 * 4.95 * std::f64::consts::PI * 0.01 * 0.01 / 4.0 * 7850.0).abs() < 1e-9);
-    // Stirrups every 0.15 over 4.95 m: 33 spaces, 34 stirrups, each around a 0.10 x 0.35 loop.
+    // Stirrups every 0.15 over 4.95 m: 33 spaces, 34 stirrups, each around a 0.095 x 0.345 loop
+    // (5 mm bars, their center line 0.025 + 0.0025 inside the faces) closed by two 135° hooks:
+    // each a bend of 3/4 pi around a pin (center line 2 diameters out, 0.01 m) and 10 diameters
+    // (0.05 m) straight.
     let stirrups =
         sets.iter().find(|x| x["params"]["layout"]["Stirrups"].is_object() && x["params"]["host"] == json!(beam));
     let stirrups = stirrups.unwrap();
     assert_eq!(stirrups["derived"]["count"], json!(34));
-    assert!((stirrups["derived"]["bar_length"].as_f64().unwrap() - 2.0 * (0.095 + 0.345)).abs() < 1e-9, "{stirrups}");
+    let hooks = 2.0 * (0.75 * std::f64::consts::PI * 0.01 + 0.05);
+    let length = stirrups["derived"]["bar_length"].as_f64().unwrap();
+    assert!((length - (2.0 * (0.095 + 0.345) + hooks)).abs() < 1e-9, "{stirrups}");
     // A column's bars run its height.
     let bars =
         sets.iter().find(|x| x["params"]["host"] == json!(column) && x["params"]["layout"]["Longitudinal"].is_object());
@@ -1413,7 +1418,8 @@ fn reinforcement_of_beams_and_columns() {
     assert_eq!(fails(&mut s, "rebar_create", json!({"host": wall, "layout": "top"})), ErrorCode::InvalidArguments);
     assert_eq!(fails(&mut s, "rebar_create", json!({"host": column, "layout": "zigzag"})), ErrorCode::InvalidArguments);
     let ties = run(&mut s, "rebar_create", json!({"host": column, "layout": "stirrups", "spacing": 0.2}));
-    assert_eq!(ties["params"]["layout"], json!({"Stirrups": {"spacing": 0.2}}));
+    let hooks = json!({"angle": 135.0, "tail": 10.0});
+    assert_eq!(ties["params"]["layout"], json!({"Stirrups": {"spacing": 0.2, "hooks": hooks}}));
     // The steel schedule.
     run(&mut s, "view_create", json!({"kind": "schedule", "category": "rebar"}));
 }
@@ -1421,18 +1427,20 @@ fn reinforcement_of_beams_and_columns() {
 #[test]
 fn trusses_braces_numbering_and_structural_plans() {
     let mut s = Session::default();
-    // A flat Pratt truss, 6 m in 4 panels, 1 m deep: 8 chords, 4 diagonals, 5 posts (two at the supports).
+    // A flat Pratt truss, 6 m in 4 panels, 1 m deep: 2 chords, 4 diagonals, 5 posts (two at the supports).
     let out = run(
         &mut s,
         "truss_create",
         json!({"start": [0, 0], "end": [6, 0], "height": 1.0, "panels": 4, "bottom_offset": 2.0}),
     );
-    assert_eq!(out["members"].as_array().unwrap().len(), 17, "{out}");
+    assert_eq!(out["members"].as_array().unwrap().len(), 11, "{out}");
     let host = run(&mut s, "element_get", json!({"id": out["id"]}));
     assert_eq!(host["params"]["panels"], json!(4), "{host}");
-    // Its analytical model: all members meet at the 10 panel points.
+    // Its analytical model: all members meet at the 10 panel points, the
+    // continuous chords split there and the posts ending on the chords' lines.
     let m = run(&mut s, "analytical_model", json!({}));
     assert_eq!(m["nodes"].as_array().unwrap().len(), 10, "{m}");
+    assert_eq!(m["members"].as_array().unwrap().len(), 17, "{m}");
     assert_eq!(
         fails(&mut s, "truss_create", json!({"start": [0, 0], "end": [6, 0], "height": 1.0, "pattern": "k"})),
         ErrorCode::InvalidArguments
@@ -1496,7 +1504,7 @@ fn building_services_through_commands() {
         .to_string();
     let pipes = run(&mut s, "types_list", json!({"category": "pipe"}));
     let drain_100 = pipes.as_array().unwrap().iter().map(id).find(|t| {
-        (run(&mut s, "type_get", json!({"type": t}))["params"]["diameter"].as_f64().unwrap() - 0.1).abs() < 1e-9
+        (run(&mut s, "type_get", json!({"type": t}))["params"]["diameter"].as_f64().unwrap() - 0.1016).abs() < 1e-9
     });
 
     // A 100 mm drain falls 1 % from under the floor; a riser goes up from its end.
@@ -1625,7 +1633,7 @@ fn fixtures_and_devices_connect_to_the_networks() {
         .iter()
         .map(id)
         .find(|t| {
-            (run(&mut s, "type_get", json!({"type": t}))["params"]["diameter"].as_f64().unwrap() - 0.1).abs() < 1e-9
+            (run(&mut s, "type_get", json!({"type": t}))["params"]["diameter"].as_f64().unwrap() - 0.1016).abs() < 1e-9
         })
         .unwrap();
     run(&mut s, "pipe_create", json!({"start": [0, 0], "end": [6, 0], "system": "sanitary", "type": drain_100}));
@@ -1800,7 +1808,9 @@ fn sizing_drains_water_pipes_and_circuits() {
     // Seven toilets: 42 fixture units at the outlet, 100 mm.
     let main = pipe(drain);
     assert_eq!(main["load"], json!(42.0), "{main}");
-    assert_eq!((main["required_mm"].clone(), main["ok"].clone()), (json!(100.0), json!(false)));
+    // Within the drain's series (BR-PVC-ESG-N), DN 100 is 101.6 mm outside.
+    assert_eq!((main["required_mm"].clone(), main["ok"].clone()), (json!(102.0), json!(false)));
+    assert_eq!(main["size"], json!("DN 100"));
     // Their weights add up to 2.1: 0.43 l/s, still within 20 mm at the source.
     let supply = pipe(water);
     assert!((supply["load"].as_f64().unwrap() - 2.1).abs() < 1e-9, "{supply}");
@@ -1809,7 +1819,8 @@ fn sizing_drains_water_pipes_and_circuits() {
     // Applying widens the drain main; the water main stays.
     let applied = run(&mut s, "mep_size_apply", json!({}));
     assert!(applied["changed"].as_array().unwrap().contains(&json!(drain)), "{applied}");
-    assert_eq!(run(&mut s, "element_get", json!({"id": drain}))["type"]["id"], json!(of(0.1)));
+    // The template's DN 100 drain is 101.6 mm outside (its series row).
+    assert_eq!(run(&mut s, "element_get", json!({"id": drain}))["type"]["id"], json!(of(0.1016)));
     assert_eq!(run(&mut s, "element_get", json!({"id": water}))["type"]["id"], json!(of(0.02)));
 
     // A 3000 VA circuit 51 m from its board (no conduits: measured straight).
@@ -1845,6 +1856,37 @@ fn panel_diagrams_follow_their_board() {
     assert_eq!(fails(&mut s, "view_get", json!({"view": id(&diagram)})), ErrorCode::NotFound);
     run(&mut s, "undo", json!({}));
     assert_eq!(run(&mut s, "view_get", json!({"view": id(&diagram)}))["params"]["panel"], json!(panel));
+}
+
+/// A 3D view goes on a sheet and is drawn there (#451); one already on
+/// another sheet is refused with that sheet named, or moved in one undo step.
+#[test]
+fn three_d_views_go_on_sheets_and_move_between_them() {
+    let mut s = Session::default();
+    run(&mut s, "wall_create", json!({"start": [0.0, 0.0], "end": [6.0, 0.0]}));
+    let view = id(&run(&mut s, "view_create", json!({"kind": "three_d", "name": "Axo"})));
+    let first = id(&run(&mut s, "view_create", json!({"kind": "sheet", "name": "First"})));
+    let second = id(&run(&mut s, "view_create", json!({"kind": "sheet", "name": "Second"})));
+    let on = |s: &mut Session, sheet: u64| -> bool {
+        let composed = s.sheet(cc_core::ViewId(sheet)).unwrap();
+        let drawn = composed.viewports.iter().any(|vp| vp.view.0 == view && vp.half.min_element() > 0.0);
+        let titled =
+            composed.drawing.prims.iter().any(|p| matches!(p, cc_views::Prim::Text { text, .. } if text == "Axo"));
+        drawn && titled
+    };
+    run(&mut s, "sheet_place_view", json!({"sheet": first, "view": view}));
+    assert!(on(&mut s, first));
+    let number = run(&mut s, "view_get", json!({"view": first}))["params"]["number"].as_str().unwrap().to_string();
+    let err = s.execute("sheet_place_view", json!({"sheet": second, "view": view})).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Rejected);
+    assert!(err.message.contains(&format!("{number} - First")), "{}", err.message);
+    // Moving onto the sheet it is on is still refused.
+    let again = json!({"sheet": first, "view": view, "move_from_sheet": true});
+    assert_eq!(fails(&mut s, "sheet_place_view", again), ErrorCode::Rejected);
+    run(&mut s, "sheet_place_view", json!({"sheet": second, "view": view, "move_from_sheet": true}));
+    assert!(on(&mut s, second) && !on(&mut s, first));
+    run(&mut s, "undo", json!({}));
+    assert!(on(&mut s, first) && !on(&mut s, second));
 }
 
 /// Schedules go on sheets: drawn as a ruled table at their printed size,
@@ -2096,6 +2138,105 @@ fn align_columns_across_levels() {
     let w = run(&mut s, "element_get", json!({"id": wall}));
     assert!(near(w["params"]["start"][0].as_f64().unwrap(), -0.1), "{w}");
     assert!(near(w["params"]["end"][0].as_f64().unwrap(), -0.1), "{w}");
+}
+
+/// Align in a section: the picks are points of the view, and a beam's side
+/// moves onto a wall's face cut by it, across the view (in plan, along the
+/// view's horizontal axis, which here runs west).
+#[test]
+fn align_a_beam_onto_a_wall_in_a_section() {
+    use cc_engine::commands::modify::view_align_line;
+    let mut s = Session::default();
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    let wall = id(&run(&mut s, "wall_create", json!({"start": [0.0, -2.0], "end": [0.0, 4.0]})));
+    let beam = id(&run(&mut s, "beam_create", json!({"start": [3.0, -2.0], "end": [3.0, 4.0], "top_offset": 3.0})));
+    // Looking south: the view's x runs west, so a world x of 3 is drawn at -3.
+    let section = id(&run(&mut s, "view_create", json!({"kind": "section", "start": [-2.0, 1.0], "end": [6.0, 1.0]})));
+    let view = cc_core::ViewId(section);
+    let drawing = s.drawing(view).unwrap();
+    let (wall_a, wall_b) = view_align_line(&drawing, cc_core::ElementId(wall), glam::DVec2::new(-1.0, 1.0)).unwrap();
+    let east_face = wall_a.x;
+    assert!(near(wall_a.x, wall_b.x) && east_face < 0.0, "the wall's east face, drawn upright: {wall_a} {wall_b}");
+    let (beam_a, beam_b) = view_align_line(&drawing, cc_core::ElementId(beam), glam::DVec2::new(-2.0, 2.95)).unwrap();
+    assert!(near(beam_a.x, beam_b.x), "the beam's west side: {beam_a} {beam_b}");
+    let shift = beam_a.x - east_face;
+
+    let args = json!({
+        "id": beam, "reference": wall, "view": section,
+        "pick": [beam_a.x, 2.95], "reference_pick": [east_face, 1.0],
+    });
+    let depth = s.doc.undo_depth();
+    run(&mut s, "element_align", args);
+    assert_eq!(s.doc.undo_depth(), depth + 1);
+    let b = run(&mut s, "element_get", json!({"id": beam}));
+    let (x, y) = (b["params"]["start"][0].as_f64().unwrap(), b["params"]["start"][1].as_f64().unwrap());
+    assert!(near(x, 3.0 + shift) && near(y, -2.0), "moved east by {shift}, not along the beam: {b}");
+    let drawing = s.drawing(view).unwrap();
+    let (moved, _) = view_align_line(&drawing, cc_core::ElementId(beam), glam::DVec2::new(east_face, 2.95)).unwrap();
+    assert!(near(moved.x, east_face), "its side on the wall's face: {moved}");
+
+    // A horizontal line is not aligned onto a vertical one.
+    let below = glam::DVec2::new(east_face - 0.01, 0.0);
+    let (a, b) = view_align_line(&drawing, cc_core::ElementId(beam), below).unwrap();
+    assert!(near(a.y, b.y), "the beam's underside: {a} {b}");
+    let flat = json!({
+        "id": beam, "reference": wall, "view": section,
+        "pick": [(a.x + b.x) / 2.0, a.y], "reference_pick": [east_face, 1.0],
+    });
+    assert_eq!(fails(&mut s, "element_align", flat), ErrorCode::Rejected);
+    // In a section the picks are needed.
+    let bare = json!({"id": beam, "reference": wall, "view": section});
+    assert_eq!(fails(&mut s, "element_align", bare), ErrorCode::InvalidArguments);
+}
+
+/// Align by horizontal lines in a section: a wall's top stretches up to a
+/// beam's underside, a beam moves down whole onto a wall's top, and a wall's
+/// bottom is not taken past its top.
+#[test]
+fn align_heights_in_a_section() {
+    use cc_engine::commands::modify::view_align_line;
+    let mut s = Session::default();
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    let wall = id(&run(&mut s, "wall_create", json!({"start": [0.0, -2.0], "end": [0.0, 4.0], "height": 2.5})));
+    let low = id(&run(&mut s, "wall_create", json!({"start": [6.0, -2.0], "end": [6.0, 4.0], "height": 2.0})));
+    let beam = id(&run(&mut s, "beam_create", json!({"start": [3.0, -2.0], "end": [3.0, 4.0], "top_offset": 3.0})));
+    // Looking north from x = 8: the view's x runs east from there (x - 8), its y is the height.
+    let section = id(&run(&mut s, "view_create", json!({"kind": "section", "start": [8.0, 1.0], "end": [-2.0, 1.0]})));
+    let view = cc_core::ViewId(section);
+    let lines = |s: &mut Session, e: u64, at: [f64; 2]| {
+        let drawing = s.drawing(view).unwrap();
+        view_align_line(&drawing, cc_core::ElementId(e), glam::DVec2::from(at)).unwrap()
+    };
+    let (wall_top, _) = lines(&mut s, wall, [-8.0, 10.0]);
+    assert!(near(wall_top.y, 2.5), "{wall_top}");
+    let (a, b) = lines(&mut s, beam, [-5.0, -10.0]);
+    assert!(near(a.y, b.y) && a.y < 3.0, "the beam's underside: {a} {b}");
+    let (beam_x, underside) = ((a.x + b.x) / 2.0, a.y);
+    let depth = 3.0 - underside;
+
+    // The wall's top up to the beam's underside: it stretches, its base stays.
+    let align = |s: &mut Session, id: u64, pick: [f64; 2], reference: u64, reference_pick: [f64; 2]| {
+        let args =
+            json!({"id": id, "reference": reference, "view": section, "pick": pick, "reference_pick": reference_pick});
+        s.execute("element_align", args)
+    };
+    align(&mut s, wall, [wall_top.x, 2.5], beam, [beam_x, underside]).unwrap();
+    let w = run(&mut s, "element_get", json!({"id": wall}));
+    assert!(near(w["params"]["height"].as_f64().unwrap(), underside), "{w}");
+    assert!(near(w["params"]["base_offset"].as_f64().unwrap(), 0.0), "{w}");
+
+    // The beam's underside down onto the low wall's top: the beam moves whole.
+    let (low_top, _) = lines(&mut s, low, [-2.0, 10.0]);
+    align(&mut s, beam, [beam_x, underside], low, [low_top.x, low_top.y]).unwrap();
+    let b = run(&mut s, "element_get", json!({"id": beam}));
+    assert!(near(b["params"]["top_offset"].as_f64().unwrap(), 2.0 + depth), "{b}");
+
+    // The low wall's bottom up past its top is refused, and nothing changes.
+    let undo = s.doc.undo_depth();
+    let (low_bottom, _) = lines(&mut s, low, [-2.0, -10.0]);
+    let refused = align(&mut s, low, [low_bottom.x, low_bottom.y], beam, [beam_x, 2.0 + depth]).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Rejected);
+    assert_eq!(s.doc.undo_depth(), undo);
 }
 
 /// Pitched roofs over concave outlines and around courtyards: analytic
@@ -3496,7 +3637,9 @@ fn component_create_starts_from_a_kind() {
         let ty = run(&mut s, "component_create", json!({"name": format!("New {kind}"), "kind": kind}));
         assert_eq!(params(&ty).len(), count, "{kind}: {:?}", params(&ty));
         assert!(ty["params"]["def"]["kind"].as_str().unwrap().eq_ignore_ascii_case(kind), "{kind}");
-        assert!(!ty["params"]["def"]["items"].as_array().unwrap().is_empty(), "{kind}");
+        // A generic component starts empty; the others with a body.
+        let items = ty["params"]["def"]["items"].as_array().map_or(0, Vec::len);
+        assert_eq!(items == 0, kind == "Generic", "{kind}");
     }
     // Doors and windows cut their opening: they are types of those categories.
     let door = run(&mut s, "component_create", json!({"name": "Door 2", "kind": "Door"}));

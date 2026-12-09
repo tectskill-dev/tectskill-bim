@@ -93,6 +93,21 @@ pub enum CurveArg {
         #[serde(default)]
         rotation: f64,
     },
+    /// A smooth curve: `through` the points given (at least 2), or by the
+    /// `control` points of its cubic Bézier segments (`p0, c1, c2, p1, c1,
+    /// c2, p2…`, 3n + 1 of them, as `sketch_get` gives it); closed back to
+    /// its first point with `closed` (through points only).
+    Spline {
+        /// Points the curve passes through, in order.
+        #[serde(default)]
+        through: Option<Vec<Point>>,
+        /// The control points of its Bézier segments.
+        #[serde(default)]
+        control: Option<Vec<Point>>,
+        /// Closed back to the first point (default false).
+        #[serde(default)]
+        closed: bool,
+    },
 }
 
 fn yes() -> bool {
@@ -103,6 +118,25 @@ impl CurveArg {
     /// The sketch curves this argument draws.
     pub fn curves(&self) -> Result<Vec<SketchCurve>> {
         let curves = match *self {
+            CurveArg::Spline { ref through, ref control, closed } => {
+                let pts = |list: &[Point]| list.iter().map(|p| point(*p)).collect::<Result<Vec<DVec2>>>();
+                let points = match (through, control) {
+                    (Some(t), None) => cc_core::spline::interpolate(&pts(t)?, closed),
+                    (None, Some(c)) if !closed => pts(c)?,
+                    _ => {
+                        return Err(EngineError::invalid(
+                            "give a spline's `through` points (optionally `closed`) or its `control` points",
+                        ));
+                    }
+                };
+                if !cc_core::spline::is_valid(&points) {
+                    return Err(EngineError::invalid(format!(
+                        "a spline needs 2 or more distinct points through, or 3n + 1 control points, at most {} segments",
+                        cc_core::spline::MAX_SEGMENTS
+                    )));
+                }
+                vec![SketchCurve::Spline { points }]
+            }
             CurveArg::Line { start, end } => vec![SketchCurve::Line { a: point(start)?, b: point(end)? }],
             CurveArg::Arc { start, end, bulge, through } => {
                 let (a, b) = (point(start)?, point(end)?);
@@ -154,6 +188,9 @@ impl CurveArg {
     pub fn of(curve: &SketchCurve) -> Self {
         let p = |v: DVec2| v.to_array();
         match *curve {
+            SketchCurve::Spline { ref points } => {
+                CurveArg::Spline { through: None, control: Some(points.iter().map(|v| p(*v)).collect()), closed: false }
+            }
             SketchCurve::Line { a, b } => CurveArg::Line { start: p(a), end: p(b) },
             SketchCurve::Arc { a, b, bulge } => {
                 CurveArg::Arc { start: p(a), end: p(b), bulge: Some(bulge), through: None }
@@ -205,7 +242,11 @@ pub fn outline(sketch: &Sketch) -> Result<Vec<DVec2>> {
 
 /// The curves an element's outline is drawn with: its sketch, or lines along
 /// its outline and openings when it has none (floors, ceilings, roofs,
-/// masses and the other sketched elements, regions among them).
+/// masses and the other sketched elements, regions among them). For a wall,
+/// its elevation profile in the wall's elevation frame (`[u, z]`: meters
+/// along its location line from its start and above its base; `frame` is
+/// `wall_elevation`), or the rectangle of its length and height when it has
+/// none (`profile` false).
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SketchGet {
@@ -220,6 +261,26 @@ impl Command for SketchGet {
         let p = s.project();
         let id = refs::element(p, self.id)?;
         let e = p.element(id).ok_or_else(|| EngineError::not_found(format!("no element {}", self.id)))?;
+        // A wall's elevation profile, in its elevation frame: its curves, else its nominal box.
+        if let Some(w) = e.as_wall() {
+            let (sketch, drawn) = match &w.profile {
+                Some(profile) => (profile.curves(), profile.sketch.is_some()),
+                None => {
+                    let (length, height) = (w.length(), p.wall_height(e, w));
+                    let rect =
+                        [DVec2::ZERO, DVec2::new(length, 0.0), DVec2::new(length, height), DVec2::new(0.0, height)];
+                    (Sketch::from_polygons(&rect, &[]), false)
+                }
+            };
+            let curves: Vec<CurveArg> = sketch.curves.iter().map(CurveArg::of).collect();
+            return Ok(json!({
+                "id": id.0,
+                "curves": curves,
+                "drawn": drawn,
+                "frame": "wall_elevation",
+                "profile": w.profile.is_some(),
+            }));
+        }
         let (outline, openings) =
             e.sketched_profile().ok_or_else(|| EngineError::invalid("the element has no sketched outline"))?;
         let (sketch, drawn) = match e.drawn_sketch() {
@@ -235,12 +296,13 @@ impl Command for SketchGet {
 /// roofs and regions take the loops inside the outline as their openings; ceilings
 /// and masses take one loop. The element keeps the curves, so `sketch_get`
 /// gives them back. A terrain's measured points can change in the same
-/// step (`points`).
+/// step (`points`). A wall takes the curves as its elevation profile, in its
+/// elevation frame (as `wall_profile_set` does).
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SketchSet {
-    /// Element id (a floor, ceiling, roof, mass, shaft, terrain, pad, or a
-    /// filled or masking region).
+    /// Element id (a floor, ceiling, roof, mass, shaft, terrain, pad, a
+    /// filled or masking region, or a wall).
     pub id: u64,
     /// The curves, closed into loops.
     pub curves: Vec<CurveArg>,
@@ -261,6 +323,16 @@ impl Command for SketchSet {
         {
             return Err(EngineError::invalid("only terrain has points"));
         }
+        // A wall's elevation profile.
+        if let Some(e) = s.project().element(id)
+            && let Some(w) = e.as_wall()
+        {
+            super::wall_profile::check_takes_profile(s.project(), e, w)?;
+            let profile = cc_core::wall_profile::WallProfile::from_sketch(sketch, w.length())
+                .map_err(super::wall_profile::profile_error)?;
+            super::wall_profile::set_profile(s, id, Some(profile))?;
+            return Ok(json!({ "id": id.0 }));
+        }
         let mut kind =
             s.project().element(id).map(|e| e.kind.clone()).ok_or_else(|| EngineError::not_found("element"))?;
         match &mut kind {
@@ -274,6 +346,7 @@ impl Command for SketchSet {
                 let p = profile(&sketch)?;
                 if p.outline.len() != r.footprint.len() {
                     r.edge_slopes.clear();
+                    r.edge_overhangs.clear();
                 }
                 (r.footprint, r.holes) = (p.outline, p.openings);
                 check_roof_holes(r)?;
@@ -305,7 +378,7 @@ impl Command for SketchSet {
             }
             _ => {
                 return Err(EngineError::invalid(
-                    "only floors, ceilings, roofs, masses, shafts, terrain, pads and regions have a sketched outline",
+                    "only floors, ceilings, roofs, masses, shafts, terrain, pads, regions and walls have a sketched outline",
                 ));
             }
         }

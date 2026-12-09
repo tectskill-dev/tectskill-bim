@@ -8,8 +8,8 @@ use crate::registry::{Command, CommandKind};
 use crate::session::Session;
 use crate::t;
 use cc_core::{
-    Beam, BeamLateral, BeamVertical, Category, Ceiling, Column, Component, ElementId, ElementKind, Floor, Grid, Hosted,
-    LevelId, LocationLine, Project, Railing, Roof, RoofShape, Room, Wall, WallTop,
+    BaseSupport, Beam, BeamLateral, BeamVertical, Category, Ceiling, Column, Component, ElementId, ElementKind, Floor,
+    Grid, Hosted, LevelId, LocationLine, Project, Railing, Roof, RoofShape, Room, Wall, WallTop,
 };
 use cc_geom::polygon;
 use glam::DVec2;
@@ -42,8 +42,12 @@ pub(crate) fn create(
 }
 
 /// Create a wall from `start` to `end` on a level: straight, or an arc
-/// through `mid` (or with a `bulge` or a `radius`). Its top is `height` above its base,
-/// or attached to `top_level` (plus `top_offset`).
+/// through `mid` (or with a `bulge` or a `radius`); or a spline wall, a smooth
+/// free-form curve from `start` `through` points to `end`, or by its
+/// `control` points. Its top is `height` above its base, or attached to
+/// `top_level` (plus `top_offset`). A spline wall takes no doors, windows,
+/// niches, profile, attached top, reinforcement or framing yet, and no
+/// curtain wall type.
 #[derive(Debug, Deserialize, Serialize, JsonSchema, Default)]
 #[serde(deny_unknown_fields)]
 pub struct WallCreate {
@@ -51,6 +55,17 @@ pub struct WallCreate {
     pub start: Point,
     /// End point of the wall line.
     pub end: Point,
+    /// Spline walls: the points `[x, y]` the wall line passes through between `start` and `end`, in
+    /// order (at most 63; none makes a straight spline): a smooth curve through them all, whose
+    /// bends must leave the face inside them a radius of 5 cm at least.
+    #[serde(default)]
+    pub through: Option<Vec<Point>>,
+    /// Spline walls: the control points of the cubic Bézier segments of the wall line (`p0, c1, c2,
+    /// p1, c1, c2, p2…`, 3n + 1 of them for n segments, at most 64; as `element_get` shows them in
+    /// `params.spline.control`), from `start` (`p0`) to `end` (the last), its direction carrying on
+    /// where segments join. Instead of `through`.
+    #[serde(default)]
+    pub control: Option<Vec<Point>>,
     /// A point on the arc between the ends: makes an arc wall through the three points.
     #[serde(default)]
     pub mid: Option<Point>,
@@ -88,6 +103,24 @@ pub struct WallCreate {
     /// `FinishExterior`, `FinishInterior`, `CoreExterior` or `CoreInterior`.
     #[serde(default)]
     pub location_line: Option<String>,
+    /// A structural wall, one that takes reinforcement (default: as the wall type says; the
+    /// template's concrete wall types are structural, its masonry and partitions are not).
+    /// Changing the wall's type later leaves it as it is.
+    #[serde(default)]
+    pub structural: Option<bool>,
+    /// An elevation profile (see `wall_profile_set`): the outline of the wall's face as curves in its
+    /// elevation frame, `[u, z]` meters along `start`→`end` and above its base. Straight walls only.
+    #[serde(default)]
+    pub profile: Option<Vec<super::sketch::CurveArg>>,
+    /// How the body stands: `Vertical` (default) or `Slanted`, leaning by `slant_angle` about its
+    /// base (straight walls that are not curtain walls, with no profile).
+    #[serde(default)]
+    pub cross_section: Option<String>,
+    /// Slanted walls: the lean from the vertical in degrees, at most 75 either way: positive
+    /// toward the exterior (left) face, negative toward the interior face. Given alone, it makes
+    /// the wall slanted. The layers keep their thicknesses measured horizontally.
+    #[serde(default)]
+    pub slant_angle: Option<f64>,
 }
 
 impl Command for WallCreate {
@@ -99,6 +132,13 @@ impl Command for WallCreate {
         if start.distance(end) < 1e-3 {
             return Err(EngineError::invalid("the wall has no length"));
         }
+        // A spline wall's curve runs from `start` to `end`.
+        let spline = super::wall_spline::spline_arg(start, end, self.through.as_deref(), self.control.as_deref())?;
+        if spline.is_some() && (self.mid.is_some() || self.bulge.is_some() || self.radius.is_some()) {
+            return Err(EngineError::invalid(
+                "a wall is an arc (`mid`, `bulge` or `radius`) or a spline (`through` or `control`), not both",
+            ));
+        }
         let level = refs::level_or_first(p, self.level.as_ref())?;
         let location_line = match self.location_line {
             Some(name) => serde_json::from_value::<LocationLine>(Value::String(name.clone()))
@@ -106,7 +146,10 @@ impl Command for WallCreate {
             None => LocationLine::default(),
         };
         let bulge = arc_bulge(start, end, self.mid, self.bulge, self.radius, self.major_arc)?;
-        let wall = Wall {
+        let type_id = refs::type_of(p, Category::Wall, self.type_ref.as_ref())?;
+        let structural =
+            self.structural.unwrap_or_else(|| p.element_type(type_id).is_some_and(|t| t.structural_wall()));
+        let mut wall = Wall {
             start,
             end,
             bulge,
@@ -114,10 +157,32 @@ impl Command for WallCreate {
             height: positive(self.height.unwrap_or(p.defaults().story), "height")?,
             top: top(p, self.top_level.as_ref(), self.top_offset)?.unwrap_or(WallTop::Unconnected),
             location_line,
+            structural,
+            spline,
             ..Default::default()
         };
-        let type_id = refs::type_of(p, Category::Wall, self.type_ref.as_ref())?;
+        if let Some(angle) = self.slant_angle {
+            wall.slant_angle = finite(angle, "slant_angle")?;
+            wall.cross_section = cc_core::wall_slant::CrossSection::Slanted;
+        }
+        if let Some(name) = &self.cross_section {
+            wall.cross_section = super::wall_slant::cross_section_arg(name)?;
+        }
         check_arc(p, type_id, &wall)?;
+        super::wall_spline::check_wall(p, None, type_id, &wall)?;
+        if let Some(curves) = &self.profile {
+            if wall.is_curved() {
+                return Err(EngineError::invalid("only straight walls take an elevation profile"));
+            }
+            if p.element_type(type_id).is_some_and(|t| t.curtain().is_some()) {
+                return Err(EngineError::invalid("curtain walls take no elevation profile"));
+            }
+            let sketch = super::sketch::sketch_of(curves)?;
+            let profile = cc_core::wall_profile::WallProfile::from_sketch(sketch, wall.length())
+                .map_err(super::wall_profile::profile_error)?;
+            wall.profile = Some(profile);
+        }
+        super::wall_slant::check_wall(p, None, type_id, &wall)?;
         create(s, t!("tx-create-wall"), level, Category::Wall, self.type_ref.as_ref(), ElementKind::Wall(wall))
     }
 }
@@ -235,6 +300,7 @@ pub(crate) fn hosted_at(p: &Project, a: &HostedArgs, ty: &cc_core::ElementType) 
     };
     let host_el = p.element(host).ok_or_else(|| EngineError::not_found("wall"))?;
     let wall = host_el.as_wall().ok_or_else(|| EngineError::invalid(format!("element {} is not a wall", host.0)))?;
+    super::wall_spline::refuse(p, host, "doors, windows and niches are not placed in spline walls yet")?;
     let (width, _) = ty.opening_size().ok_or_else(|| EngineError::invalid("the type has no opening"))?;
     let default_sill = ty.default_sill();
     // Openings are placed along the body centerline (an arc for arc walls).
@@ -265,13 +331,17 @@ fn nearest_wall(p: &Project, q: DVec2) -> Result<cc_core::ElementId> {
     p.walls()
         .map(|(e, w)| {
             let (a, b) = p.wall_axis(e, w);
-            let distance = match w.arc() {
-                Some(_) => {
+            let distance = match (p.wall_path(e, w), w.arc()) {
+                (Some(path), _) => {
+                    let (u, v) = path.locate(q);
+                    if (0.0..=path.length()).contains(&u) { v.abs() } else { f64::INFINITY }
+                }
+                (None, Some(_)) => {
                     let axis = Wall { start: a, end: b, ..w.clone() };
                     let (u, v) = axis.project(q);
                     if (0.0..=axis.length()).contains(&u) { v.abs() } else { f64::INFINITY }
                 }
-                None => polygon::closest_on_segment(a, b, q).0.distance(q),
+                (None, None) => polygon::closest_on_segment(a, b, q).0.distance(q),
             };
             (e.id, distance, p.thickness_of(e))
         })
@@ -541,9 +611,23 @@ impl Command for RoofCreate {
     }
 }
 
-/// Set the slope of one edge of a gable or hip roof's outline (edge `i` runs
-/// from outline point `i` to the next): `0` makes it a gable end, a positive
-/// slope an eave rising at that slope, `null` returns it to the shape's own.
+/// A roof's own edge slopes and overhangs are numbers, none negative.
+pub(crate) fn check_roof_edges(roof: &Roof) -> Result<()> {
+    for (name, values) in [("edge slopes", &roof.edge_slopes), ("edge overhangs", &roof.edge_overhangs)] {
+        if values.iter().flatten().any(|v| !(v.is_finite() && *v >= 0.0)) {
+            return Err(EngineError::invalid(format!("the {name} cannot be negative")));
+        }
+    }
+    Ok(())
+}
+
+/// Set the slope or the overhang of one edge of a roof's outline (edge `i`
+/// runs from outline point `i` to the next). Slope (gable and hip roofs):
+/// `0` makes the edge a gable end, a positive slope an eave rising at that
+/// slope, `null` returns it to the shape's own. Overhang: how far the roof
+/// reaches past the edge, `null` for the roof's own; the roof planes stay
+/// where the roof's overhang puts them, so the eave moves along its plane
+/// (lower when it reaches further out). What is left out stays as it is.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RoofEdgeSet {
@@ -552,8 +636,12 @@ pub struct RoofEdgeSet {
     /// Edge index, from 0.
     pub edge: usize,
     /// Slope as rise over run (0.5 = 50 %), `0` for a gable end, or `null` for the roof's slope.
-    #[serde(default)]
-    pub slope: Option<f64>,
+    #[serde(default, deserialize_with = "refs::nullable", skip_serializing_if = "Option::is_none")]
+    pub slope: Option<Option<f64>>,
+    /// Overhang past the edge, meters (0 where the roof meets a wall or
+    /// another roof), or `null` for the roof's overhang.
+    #[serde(default, deserialize_with = "refs::nullable", skip_serializing_if = "Option::is_none")]
+    pub overhang: Option<Option<f64>>,
 }
 
 impl Command for RoofEdgeSet {
@@ -561,26 +649,32 @@ impl Command for RoofEdgeSet {
     const KIND: CommandKind = CommandKind::Edit;
     fn run(self, s: &mut Session) -> Result<Value> {
         let id = refs::element(s.project(), self.id)?;
-        let slope = self.slope.map(|v| finite(v, "slope")).transpose()?;
-        if slope.is_some_and(|v| v < 0.0) {
+        if self.slope.is_none() && self.overhang.is_none() {
+            return Err(EngineError::invalid("give a slope or an overhang"));
+        }
+        let slope = self.slope.map(|v| v.map(|v| finite(v, "slope")).transpose()).transpose()?;
+        if slope.flatten().is_some_and(|v| v < 0.0) {
             return Err(EngineError::invalid("the slope cannot be negative"));
+        }
+        let overhang = self.overhang.map(|v| v.map(|v| finite(v, "overhang")).transpose()).transpose()?;
+        if overhang.flatten().is_some_and(|v| v < 0.0) {
+            return Err(EngineError::invalid("the overhang cannot be negative"));
         }
         edit(s, t!("tx-modify"), |e| {
             let Some(ElementKind::Roof(r)) = e.element_mut(id).map(|x| &mut x.kind) else {
                 return Err(EngineError::invalid("not a roof"));
             };
-            if !matches!(r.shape, RoofShape::Gable { .. } | RoofShape::Hip { .. }) {
+            if slope.is_some() && !matches!(r.shape, RoofShape::Gable { .. } | RoofShape::Hip { .. }) {
                 return Err(EngineError::invalid("only gable and hip roofs have edge slopes"));
             }
             if self.edge >= r.footprint.len() {
                 return Err(EngineError::invalid(format!("the roof has {} edges", r.footprint.len())));
             }
-            if r.edge_slopes.len() <= self.edge {
-                r.edge_slopes.resize(self.edge + 1, None);
+            if let Some(slope) = slope {
+                r.set_edge_slope(self.edge, slope);
             }
-            r.edge_slopes[self.edge] = slope;
-            while r.edge_slopes.last().is_some_and(Option::is_none) {
-                r.edge_slopes.pop();
+            if let Some(overhang) = overhang {
+                r.set_edge_overhang(self.edge, overhang);
             }
             Ok(())
         })?;
@@ -757,7 +851,14 @@ impl Command for GridCreate {
         let p = s.project();
         let level = refs::level_or_first(p, self.level.as_ref())?;
         let name = self.name.unwrap_or_else(|| cc_core::grid::next_name(grids(p), start, end));
-        create(s, t!("tx-create-grid"), level, Category::Grid, None, ElementKind::Grid(Grid { start, end, name }))
+        create(
+            s,
+            t!("tx-create-grid"),
+            level,
+            Category::Grid,
+            None,
+            ElementKind::Grid(Grid { start, end, name, ends: None }),
+        )
     }
 }
 
@@ -788,6 +889,9 @@ pub struct ColumnCreate {
     /// Load-bearing (default true); an architectural column is cut by the walls it is joined with.
     #[serde(default)]
     pub structural: Option<bool>,
+    /// The support at its base in the analytical model: `fixed` (default) or `pinned`.
+    #[serde(default)]
+    pub base_support: Option<String>,
 }
 
 impl Command for ColumnCreate {
@@ -796,6 +900,11 @@ impl Command for ColumnCreate {
     fn run(self, s: &mut Session) -> Result<Value> {
         let p = s.project();
         let level = refs::level_or_first(p, self.level.as_ref())?;
+        let base_support = match self.base_support.as_deref() {
+            None => BaseSupport::default(),
+            Some(code) => BaseSupport::from_code(code)
+                .ok_or_else(|| EngineError::invalid(format!("base_support must be fixed or pinned, not {code}")))?,
+        };
         let column = Column {
             position: point(self.position)?,
             rotation_deg: finite(self.rotation.unwrap_or(0.0), "rotation")?,
@@ -803,6 +912,7 @@ impl Command for ColumnCreate {
             height: positive(self.height.unwrap_or_else(|| p.level_height(level, p.defaults().story)), "height")?,
             top: top(p, self.top_level.as_ref(), self.top_offset)?.unwrap_or_else(|| default_top(p, level)),
             structural: self.structural.unwrap_or(true),
+            base_support,
         };
         create(s, t!("tx-create-column"), level, Category::Column, self.type_ref.as_ref(), ElementKind::Column(column))
     }
@@ -961,6 +1071,13 @@ impl Command for ComponentPlace {
         let p = s.project();
         let level = refs::level_or_first(p, self.level.as_ref())?;
         let type_id = refs::type_of(p, Category::Component, Some(&self.type_ref))?;
+        if let Some(cc_core::TypeData::Component { def, .. }) = p.element_type(type_id).map(|t| &t.data)
+            && def.items.is_empty()
+        {
+            return Err(EngineError::invalid(
+                "the component has no pieces yet: draw one in the component environment before placing it",
+            ));
+        }
         let device = match p.element_type(type_id).map(|t| &t.data) {
             Some(cc_core::TypeData::Component { def, .. }) => def.mep.and_then(|m| m.device()),
             _ => None,

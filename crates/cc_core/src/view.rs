@@ -71,6 +71,39 @@ impl Direction {
     }
 }
 
+/// How a 3D view's camera projects the model onto the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum CameraProjection {
+    /// Lines converge towards the eye: near things look bigger.
+    #[default]
+    Perspective,
+    /// Parallel lines stay parallel: sizes do not change with depth. The
+    /// height seen is the one a perspective view sees at the target (see
+    /// [`CameraState::view_height`]), so switching keeps the target's size.
+    Orthographic,
+}
+
+impl CameraProjection {
+    /// Both projections, perspective first.
+    pub const ALL: [CameraProjection; 2] = [CameraProjection::Perspective, CameraProjection::Orthographic];
+
+    /// Translation key of its name.
+    pub fn key(self) -> &'static str {
+        match self {
+            CameraProjection::Perspective => "projection-perspective",
+            CameraProjection::Orthographic => "projection-orthographic",
+        }
+    }
+
+    /// The other projection.
+    pub fn toggled(self) -> Self {
+        match self {
+            CameraProjection::Perspective => CameraProjection::Orthographic,
+            CameraProjection::Orthographic => CameraProjection::Perspective,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CameraState {
     pub target: DVec3,
@@ -79,15 +112,50 @@ pub struct CameraState {
     /// Elevation angle above the horizon, degrees.
     pub pitch_deg: f64,
     pub distance: f64,
+    /// Perspective or orthographic (parallel) projection.
+    #[serde(default)]
+    pub projection: CameraProjection,
 }
 
 impl Default for CameraState {
     fn default() -> Self {
-        Self { target: DVec3::new(5.0, 4.0, 1.5), yaw_deg: 35.0, pitch_deg: 30.0, distance: 25.0 }
+        Self {
+            target: DVec3::new(5.0, 4.0, 1.5),
+            yaw_deg: 35.0,
+            pitch_deg: 30.0,
+            distance: 25.0,
+            projection: CameraProjection::Perspective,
+        }
     }
 }
 
+/// Vertical field of view of the 3D views' perspective, degrees.
+pub const VIEW_FOV_DEG: f64 = 45.0;
+
 impl CameraState {
+    /// Whether it projects in parallel.
+    pub fn is_orthographic(&self) -> bool {
+        self.projection == CameraProjection::Orthographic
+    }
+
+    /// Height of the model seen at the target across the view (a vertical
+    /// field of view of `fov_deg`): what an orthographic camera shows, so
+    /// it frames the target as the perspective one does.
+    pub fn view_height(&self, fov_deg: f64) -> f64 {
+        2.0 * self.distance.max(0.0) * (fov_deg * 0.5).to_radians().tan()
+    }
+
+    /// Whether it is the default camera, whatever its projection (a camera
+    /// never moved, which views fit to the model).
+    pub fn is_unmoved(&self) -> bool {
+        *self == CameraState { projection: self.projection, ..CameraState::default() }
+    }
+
+    /// Whether every value is a number.
+    pub fn is_finite(&self) -> bool {
+        self.target.is_finite() && self.yaw_deg.is_finite() && self.pitch_deg.is_finite() && self.distance.is_finite()
+    }
+
     /// Unit vector from the eye towards the target.
     pub fn forward(&self) -> DVec3 {
         let (yaw, pitch) = (self.yaw_deg.to_radians(), self.pitch_deg.to_radians());
@@ -146,6 +214,10 @@ pub enum SheetSize {
 
 /// Millimeters in an inch, for paper sizes.
 const PAPER_INCH: f64 = 25.4;
+
+fn yes() -> bool {
+    true
+}
 
 impl SheetSize {
     /// Every named size: the ISO A sizes, then ANSI, then architectural.
@@ -322,6 +394,10 @@ pub enum ViewKind {
     },
     ThreeD {
         camera: CameraState,
+        /// The camera the view's home goes back to (`None`: the default
+        /// angles, framing the whole model).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        home: Option<CameraState>,
         /// Show the analytical model (member lines and nodes) over a faint model.
         #[serde(default)]
         analytical: bool,
@@ -331,6 +407,30 @@ pub enum ViewKind {
     },
     Elevation {
         direction: Direction,
+    },
+    /// A face of an interior elevation marker (see [`crate::interior`]): the
+    /// wall on one of its sides seen from the marker, or one wall of its
+    /// space seen square on. `origin` and `look` are worked out from the
+    /// marker and the wall by every edit; the depth and the crop come from
+    /// the space around the marker when the view is drawn.
+    InteriorElevation {
+        marker: crate::ElementId,
+        #[serde(alias = "side")]
+        face: crate::interior::Face,
+        /// A wall's view: whether it shows the wall's left face (to the left
+        /// of its line from start to end) or its right one.
+        #[serde(default)]
+        left: bool,
+        /// The number in the view's name, among its marker's views.
+        number: u32,
+        /// Where the view looks from (see [`crate::Project::interior_frame`]).
+        origin: DVec2,
+        /// The unit direction it looks along.
+        look: DVec2,
+        /// Crop to the space around the marker; off, the view keeps the
+        /// crop drawn on it ([`View::crop`]).
+        #[serde(default = "yes")]
+        auto_extents: bool,
     },
     /// Section line from `start` to `end`; looks to the right of the line.
     Section {
@@ -401,10 +501,30 @@ pub struct View {
     /// show automatically (see [`crate::design_option`]).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub design_options: std::collections::BTreeMap<crate::OptionSetId, crate::OptionId>,
-    /// Tags moved by hand in this view: their offset in plan from where they
-    /// sit by default, by the element they tag.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    /// Tags moved by hand in files before format 29, by the element they
+    /// tag: read only, moved into [`View::tags`] by repair.
+    #[serde(default, skip_serializing)]
     pub tag_offsets: std::collections::BTreeMap<crate::ElementId, glam::DVec2>,
+    /// How this view adjusts the tags of elements (moved, turned, another
+    /// type, hidden, leader), by the element they tag (see [`crate::tag`]).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub tags: std::collections::BTreeMap<crate::ElementId, crate::tag::TagPlacement>,
+    /// The tag type this view tags each target with (missing: the
+    /// project's first tag type of the target).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub tag_types: std::collections::BTreeMap<crate::tag::TagTarget, crate::ElementTypeId>,
+    /// Sections and elevations: the view mark type their mark in plans is
+    /// drawn with (`None`: the project's first of its kind; see [`crate::view_mark`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark_type: Option<crate::ElementTypeId>,
+    /// Floor plans: how far this plan moved the markers of elevations from
+    /// where they sit, meters in plan, by elevation view.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub mark_offsets: std::collections::BTreeMap<ViewId, glam::DVec2>,
+    /// Elevations and sections: how the view shows each level (hidden,
+    /// which ends carry a head, elbows), by level (see [`crate::level_head`]).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub level_heads: std::collections::BTreeMap<crate::LevelId, crate::level_head::LevelHead>,
     /// How much of the elements the view draws (see [`DetailLevel`]).
     #[serde(default, skip_serializing_if = "DetailLevel::is_medium")]
     pub detail: DetailLevel,
@@ -428,6 +548,116 @@ pub struct View {
     /// [`crate::render_settings`]); only views that [take them](ViewKind::takes_render).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub render: Option<crate::render_settings::RenderSettings>,
+    /// How light and dark the shaded, consistent colors and textures
+    /// styles shade faces and cast shadows (see [`ShadingSettings`]); used
+    /// by the views that [take a sun](ViewKind::takes_sun), kept at the
+    /// defaults on the others.
+    #[serde(default, skip_serializing_if = "ShadingSettings::is_default")]
+    pub shading: ShadingSettings,
+    /// Floor plans, elevations and sections: draw every reinforcing bar
+    /// within the view's range over the model (see
+    /// [`ViewKind::takes_rebar`]). 3D views show reinforcement with
+    /// [`ViewKind::ThreeD`]'s `rebar` instead.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rebar: bool,
+    /// Services plans: label each fitting of the plan's discipline (its
+    /// catalog piece, else its kind and size; a missing one marked).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fitting_tags: bool,
+    /// How the plan adjusts the label of each fitting, by the runs meeting
+    /// there ([`crate::tag::fitting_key`]).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub fitting_placements: std::collections::BTreeMap<String, crate::tag::TagPlacement>,
+}
+
+/// How a view shades faces and casts shadows in the styles that show more
+/// than white faces (shaded, consistent colors, textures), in 2D and in
+/// the 3D view (not in photorealistic renders). The defaults are the
+/// look of [`VisualStyle::shaded_grey`] and [`VisualStyle::SHADED_SHADOW`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShadingSettings {
+    /// The light of a face turned away from the light, as displayed:
+    /// [`ShadingSettings::MIN_AMBIENT`] (dark grey) to 1 (as bright as a
+    /// face square to the light: no shading).
+    pub ambient: f64,
+    /// How dark cast shadows are: 0 (no visible shadow) to 1 (black).
+    /// In the shaded style a shadow's grey is `1 - shadow` (never lighter
+    /// than the face it falls on); the ground's and the other styles'
+    /// shadows grow from none to black with it, their defaults at the default.
+    pub shadow: f64,
+}
+
+impl Default for ShadingSettings {
+    fn default() -> Self {
+        ShadingSettings { ambient: Self::DEFAULT_AMBIENT, shadow: Self::DEFAULT_SHADOW }
+    }
+}
+
+impl ShadingSettings {
+    pub const MIN_AMBIENT: f64 = 0.3;
+    pub const MAX_AMBIENT: f64 = 1.0;
+    pub const DEFAULT_AMBIENT: f64 = VisualStyle::SHADED_AMBIENT;
+    pub const MIN_SHADOW: f64 = 0.0;
+    pub const MAX_SHADOW: f64 = 1.0;
+    /// The intensity whose shaded shadow is [`VisualStyle::SHADED_SHADOW`].
+    pub const DEFAULT_SHADOW: f64 = 1.0 - VisualStyle::SHADED_SHADOW;
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Both values are numbers within their ranges.
+    pub fn is_valid(&self) -> bool {
+        (Self::MIN_AMBIENT..=Self::MAX_AMBIENT).contains(&self.ambient)
+            && (Self::MIN_SHADOW..=Self::MAX_SHADOW).contains(&self.shadow)
+    }
+
+    /// Bring the values into range (the defaults when not numbers);
+    /// returns how many it fixed.
+    pub fn repair(&mut self) -> usize {
+        fn fix(v: &mut f64, lo: f64, hi: f64, default: f64) -> usize {
+            let fixed = if v.is_finite() { v.clamp(lo, hi) } else { default };
+            usize::from(std::mem::replace(v, fixed) != fixed)
+        }
+        fix(&mut self.ambient, Self::MIN_AMBIENT, Self::MAX_AMBIENT, Self::DEFAULT_AMBIENT)
+            + fix(&mut self.shadow, Self::MIN_SHADOW, Self::MAX_SHADOW, Self::DEFAULT_SHADOW)
+    }
+
+    /// The values brought into range (see [`Self::repair`]).
+    pub fn clamped(mut self) -> Self {
+        self.repair();
+        self
+    }
+
+    /// The shaded style's grey, as displayed (0 black, 1 white), of a face
+    /// whose unit normal has the cosine `cos` with the direction towards the
+    /// light: white square to it, [`Self::ambient`] edge-on or turned away;
+    /// not a number reads as turned away.
+    pub fn grey(&self, cos: f64) -> f64 {
+        let ambient = self.clamped().ambient;
+        let cos = if cos.is_nan() { 0.0 } else { cos.clamp(0.0, 1.0) };
+        ambient + (1.0 - ambient) * cos
+    }
+
+    /// The grey of a cast shadow in the shaded style on a face whose grey
+    /// is `lit`: `1 - shadow`, never lighter than the face.
+    pub fn shadow_grey(&self, lit: f64) -> f64 {
+        lit.min(1.0 - self.clamped().shadow)
+    }
+
+    /// A shadow's darkening (0 none, 1 black) that grows with
+    /// [`Self::shadow`] from none to black and is `at_default` at the
+    /// default intensity (`at_default` between 0 and 1, exclusive): for
+    /// the shadows whose darkness is not the shaded style's grey (the
+    /// ground's, the unlit styles').
+    pub fn darkening(&self, at_default: f64) -> f64 {
+        let s = self.clamped().shadow;
+        if s <= 0.0 || !(at_default > 0.0 && at_default < 1.0) {
+            return if s <= 0.0 { 0.0 } else { at_default.clamp(0.0, 1.0) };
+        }
+        s.powf(at_default.ln() / Self::DEFAULT_SHADOW.ln()).clamp(0.0, 1.0)
+    }
 }
 
 /// How a view shows the model's surfaces.
@@ -437,7 +667,10 @@ pub enum VisualStyle {
     Wireframe,
     /// Faces in the paper's color hide what is behind them; only edges show.
     HiddenLine,
-    /// Faces in their material's color, lit by a light from the viewer's side.
+    /// White faces with the hidden line's edges, shaded grey by the light
+    /// (the view's sun, else a light from the viewer's side; see
+    /// [`VisualStyle::shaded_grey`]) and, where the view's sun casts
+    /// shadows, a darker grey in them; no material colors.
     #[default]
     Shaded,
     /// Faces in their material's color, the same on every side (no light).
@@ -486,9 +719,28 @@ impl VisualStyle {
         self != VisualStyle::Wireframe
     }
 
-    /// Faces carry their material's color (shaded, consistent colors, textures).
+    /// Faces show more than the paper's white: grey shading (shaded), their
+    /// material's color (consistent colors) or appearance (textures).
     pub fn colored(self) -> bool {
         matches!(self, VisualStyle::Shaded | VisualStyle::ConsistentColors | VisualStyle::Textures)
+    }
+
+    /// The grey of a face lit in the shaded style where nothing casts a
+    /// shadow on it, as displayed (0 black, 1 white).
+    pub const SHADED_AMBIENT: f64 = 0.6;
+    /// How much a face square to the light adds to [`Self::SHADED_AMBIENT`]: it is white.
+    pub const SHADED_DIFFUSE: f64 = 0.4;
+    /// The grey of a cast shadow in the shaded style: darker than a face
+    /// turned away from the light, so shadows read apart from shade.
+    pub const SHADED_SHADOW: f64 = 0.45;
+
+    /// The shaded style's grey, as displayed (0 black, 1 white), of a face
+    /// whose unit normal has the cosine `cos` with the direction towards the
+    /// light: white square to it, [`Self::SHADED_AMBIENT`] (a mid grey, never
+    /// black) edge-on or turned away; not a number reads as turned away.
+    /// The [default shading](ShadingSettings::grey)'s; a view's own is [`View::shading`].
+    pub fn shaded_grey(cos: f64) -> f64 {
+        ShadingSettings::default().grey(cos)
     }
 }
 
@@ -589,6 +841,7 @@ impl ViewKind {
                 | ViewKind::CeilingPlan { .. }
                 | ViewKind::ThreeD { .. }
                 | ViewKind::Elevation { .. }
+                | ViewKind::InteriorElevation { .. }
                 | ViewKind::Section { .. }
                 | ViewKind::Schedule { .. }
         )
@@ -603,6 +856,19 @@ impl ViewKind {
                 | ViewKind::CeilingPlan { .. }
                 | ViewKind::ThreeD { .. }
                 | ViewKind::Elevation { .. }
+                | ViewKind::InteriorElevation { .. }
+                | ViewKind::Section { .. }
+        )
+    }
+
+    /// Whether views of this kind can show the reinforcement ([`View::rebar`]):
+    /// floor plans, elevations and sections.
+    pub fn takes_rebar(&self) -> bool {
+        matches!(
+            self,
+            ViewKind::FloorPlan { .. }
+                | ViewKind::Elevation { .. }
+                | ViewKind::InteriorElevation { .. }
                 | ViewKind::Section { .. }
         )
     }
@@ -697,12 +963,35 @@ impl View {
             phase_filter: None,
             design_options: Default::default(),
             tag_offsets: Default::default(),
+            tags: Default::default(),
+            tag_types: Default::default(),
+            mark_type: None,
+            mark_offsets: Default::default(),
+            level_heads: Default::default(),
             detail: DetailLevel::Medium,
             visual_style: None,
             crop: None,
             callout: None,
             sun: None,
             render: None,
+            shading: ShadingSettings::default(),
+            rebar: false,
+            fitting_tags: false,
+            fitting_placements: Default::default(),
+        }
+    }
+
+    /// Whether the view can label fittings: a floor plan of services.
+    pub fn takes_fitting_tags(&self) -> bool {
+        matches!(self.kind, ViewKind::FloorPlan { mep: Some(_), .. })
+    }
+
+    /// Whether the view draws the reinforcement: a 3D view of it, or a
+    /// plan, elevation or section with [`View::rebar`] on.
+    pub fn shows_rebar(&self) -> bool {
+        match self.kind {
+            ViewKind::ThreeD { rebar, .. } => rebar,
+            _ => self.rebar && self.kind.takes_rebar(),
         }
     }
 
@@ -711,7 +1000,7 @@ impl View {
             ViewKind::FloorPlan { .. } => ViewCategory::FloorPlan,
             ViewKind::CeilingPlan { .. } => ViewCategory::CeilingPlan,
             ViewKind::ThreeD { .. } => ViewCategory::ThreeD,
-            ViewKind::Elevation { .. } => ViewCategory::Elevation,
+            ViewKind::Elevation { .. } | ViewKind::InteriorElevation { .. } => ViewCategory::Elevation,
             ViewKind::Section { .. } => ViewCategory::Section,
             ViewKind::Legend { .. } => ViewCategory::Legend,
             ViewKind::Drafting { .. } => ViewCategory::Drafting,
@@ -952,5 +1241,36 @@ mod paper_tests {
         let kind: ViewKind = ron::from_str(ron).unwrap();
         let ViewKind::Sheet { portrait, title_block, fields, issue_date, .. } = kind else { panic!() };
         assert!(!portrait && title_block.is_none() && fields.is_empty() && issue_date.is_empty());
+    }
+
+    /// The default shading is the shaded style's look; values out of range
+    /// are brought in, and a view without its own shading writes none.
+    #[test]
+    fn shading_settings() {
+        let d = ShadingSettings::default();
+        for cos in [-1.0, 0.0, 0.3, 1.0, f64::NAN] {
+            assert_eq!(d.grey(cos), VisualStyle::shaded_grey(cos));
+        }
+        assert_eq!(d.grey(0.0), VisualStyle::SHADED_AMBIENT);
+        assert!((d.shadow_grey(1.0) - VisualStyle::SHADED_SHADOW).abs() < 1e-12);
+        assert!((d.darkening(0.35) - 0.35).abs() < 1e-12);
+        let none = ShadingSettings { shadow: 0.0, ..d };
+        assert_eq!((none.shadow_grey(0.8), none.darkening(0.35)), (0.8, 0.0));
+        let black = ShadingSettings { shadow: 1.0, ..d };
+        assert_eq!((black.shadow_grey(0.8), black.darkening(0.35)), (0.0, 1.0));
+        let flat = ShadingSettings { ambient: 1.0, ..d };
+        assert_eq!((flat.grey(0.0), flat.grey(1.0)), (1.0, 1.0));
+        let mut bad = ShadingSettings { ambient: 0.1, shadow: f64::NAN };
+        assert!(!bad.is_valid());
+        assert_eq!(bad.repair(), 2);
+        assert_eq!(
+            bad,
+            ShadingSettings { ambient: ShadingSettings::MIN_AMBIENT, shadow: ShadingSettings::DEFAULT_SHADOW }
+        );
+        assert!(bad.is_valid());
+        let view = View::new(ViewId(1), "v", 100, ViewKind::Drafting {});
+        assert!(!ron::to_string(&view).unwrap().contains("shading"));
+        let back: View = ron::from_str(&ron::to_string(&view).unwrap()).unwrap();
+        assert_eq!(back.shading, d);
     }
 }

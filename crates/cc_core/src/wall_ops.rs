@@ -12,7 +12,7 @@
 use crate::arc::{Arc, MAX_BULGE};
 use crate::sketch::SketchCurve;
 use crate::sketch_edit;
-use crate::{EditCtx, Element, ElementId, ElementKind, Project};
+use crate::{EditCtx, Element, ElementId, ElementKind, Project, Wall};
 use glam::DVec2;
 
 /// Where a linear element runs: a straight line, or an arc (arc walls and arc beams).
@@ -22,8 +22,18 @@ pub enum Path {
     Arc(Arc),
 }
 
-/// The path of a linear element, if it has one.
+/// Whether `e` is a spline wall (see [`crate::wall_spline`]): it has no
+/// [`Path`], so it splits and offsets on its own curve and takes no trim,
+/// extend or align.
+pub fn is_spline(e: &Element) -> bool {
+    e.as_wall().is_some_and(|w| w.spline.is_some())
+}
+
+/// The path of a linear element, if it has one (a spline wall has none).
 pub fn path_of(e: &Element) -> Option<Path> {
+    if is_spline(e) {
+        return None;
+    }
     if let ElementKind::DetailLine(l) = &e.kind {
         return match l.curve {
             SketchCurve::Line { a, b } => Some(Path::Line(a, b)),
@@ -172,7 +182,8 @@ fn circle_circle(c0: DVec2, r0: f64, c1: DVec2, r1: f64) -> Vec<DVec2> {
 /// location line of a wall or beam (an arc for arc walls and arc beams) or grid.
 pub fn curve_of(e: &Element) -> Option<SketchCurve> {
     match &e.kind {
-        ElementKind::DetailLine(l) => Some(l.curve),
+        ElementKind::DetailLine(l) => Some(l.curve.clone()),
+        ElementKind::Wall(Wall { spline: Some(s), .. }) => Some(SketchCurve::Spline { points: s.control.clone() }),
         ElementKind::Wall(w) if w.bulge != 0.0 => Some(SketchCurve::Arc { a: w.start, b: w.end, bulge: w.bulge }),
         ElementKind::Beam(b) if b.bulge != 0.0 => Some(SketchCurve::Arc { a: b.start, b: b.end, bulge: b.bulge }),
         _ => line_of(e).map(|(a, b)| SketchCurve::Line { a, b }),
@@ -182,7 +193,7 @@ pub fn curve_of(e: &Element) -> Option<SketchCurve> {
 /// The curve of a detail line.
 fn detail_curve(project: &Project, id: ElementId) -> Option<SketchCurve> {
     match project.element(id).map(|e| &e.kind) {
-        Some(ElementKind::DetailLine(l)) => Some(l.curve),
+        Some(ElementKind::DetailLine(l)) => Some(l.curve.clone()),
         _ => None,
     }
 }
@@ -235,6 +246,53 @@ pub fn connected_ends(project: &Project, id: ElementId, point: DVec2) -> Vec<(El
         .collect()
 }
 
+/// How near two wall ends must be to join a chain (see [`wall_chain`]).
+pub const CHAIN_TOLERANCE: f64 = 0.001;
+
+/// The most walls [`wall_chain`] gives.
+pub const MAX_CHAIN: usize = 1000;
+
+/// The walls joined end to end with `id` on its level: from each end of the
+/// wall, the one other wall whose location line ends there (within
+/// [`CHAIN_TOLERANCE`]), and on from its far end, until an end that meets no
+/// other wall or more than one (a branch), or the walk comes back round (a
+/// closed loop, each wall once). In order along the chain; just `id` for a
+/// lone wall, nothing when `id` is no wall. At most [`MAX_CHAIN`] walls.
+pub fn wall_chain(project: &Project, id: ElementId) -> Vec<ElementId> {
+    wall_chain_among(project, id, &mut |_| true)
+}
+
+/// [`wall_chain`] among the walls `shown` accepts (those a view draws): a
+/// wall it leaves out joins nothing, as if it were not there.
+pub fn wall_chain_among(project: &Project, id: ElementId, shown: &mut dyn FnMut(ElementId) -> bool) -> Vec<ElementId> {
+    let Some((first, wall)) = project.element(id).and_then(|e| Some((e, e.as_wall()?))) else { return Vec::new() };
+    let walls: Vec<(ElementId, DVec2, DVec2)> = project
+        .walls()
+        .filter(|(e, _)| e.level == first.level && (e.id == id || shown(e.id)))
+        .map(|(e, w)| (e.id, w.start, w.end))
+        .collect();
+    let mut seen = std::collections::BTreeSet::from([id]);
+    // From the end, then from the start (that side read backwards).
+    let mut sides = [Vec::new(), Vec::new()];
+    for (side, from) in sides.iter_mut().zip([wall.end, wall.start]) {
+        let (mut current, mut at) = (id, from);
+        while seen.len() < MAX_CHAIN {
+            let mut meeting = walls.iter().filter(|(other, start, end)| {
+                *other != current && (start.distance(at) <= CHAIN_TOLERANCE || end.distance(at) <= CHAIN_TOLERANCE)
+            });
+            let (Some(next), None) = (meeting.next(), meeting.next()) else { break };
+            if !seen.insert(next.0) {
+                break;
+            }
+            side.push(next.0);
+            current = next.0;
+            at = if next.1.distance(at) <= CHAIN_TOLERANCE { next.2 } else { next.1 };
+        }
+    }
+    let [ahead, behind] = sides;
+    behind.into_iter().rev().chain(std::iter::once(id)).chain(ahead).collect()
+}
+
 /// Why an edit could not be made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditError {
@@ -246,6 +304,8 @@ pub enum EditError {
     Degenerate,
     /// The edit needs a straight line and the wall is an arc.
     Curved,
+    /// The edit takes lines and arcs and the wall is a spline.
+    Spline,
 }
 
 fn line(project: &Project, id: ElementId) -> Result<(DVec2, DVec2), EditError> {
@@ -254,7 +314,11 @@ fn line(project: &Project, id: ElementId) -> Result<(DVec2, DVec2), EditError> {
 
 /// The path of an element (line or arc).
 pub fn path(project: &Project, id: ElementId) -> Result<Path, EditError> {
-    project.element(id).and_then(path_of).ok_or(EditError::NotLinear)
+    let e = project.element(id).ok_or(EditError::NotLinear)?;
+    if is_spline(e) {
+        return Err(EditError::Spline);
+    }
+    path_of(e).ok_or(EditError::NotLinear)
 }
 
 /// Hosted openings move back by `shift` along the wall (a moved start) and stay within its new length.
@@ -388,6 +452,20 @@ impl EditCtx<'_> {
             self.set_detail_curve(id, first);
             return self.add_detail_copy(id, second);
         }
+        // A spline wall splits on its own curve, each part keeping its share of it.
+        if let Some(spline) = self.project().element(id).and_then(|e| e.as_wall()).and_then(|w| w.spline.clone()) {
+            let (first, second) = spline.split(at).ok_or(EditError::Degenerate)?;
+            let Some(mut copy) = self.project().element(id).cloned() else { return Err(EditError::NotLinear) };
+            copy.id = ElementId(self.alloc_id());
+            copy.uid = Default::default();
+            if let ElementKind::Wall(w) = &mut copy.kind {
+                w.spline = Some(second);
+            }
+            if let Some(ElementKind::Wall(w)) = self.element_mut(id).map(|e| &mut e.kind) {
+                w.spline = Some(first);
+            }
+            return Ok(self.add_element(copy));
+        }
         let (a, b) = line(self.project(), id)?;
         let dir = (b - a).normalize_or_zero();
         let arc = self.project().element(id).and_then(arc_of);
@@ -405,6 +483,15 @@ impl EditCtx<'_> {
         if let ElementKind::Grid(g) = &mut second.kind {
             g.name = format!("{}'", g.name);
         }
+        // A wall's profile cut at the split: each part its share, from its own start
+        // (what runs on past the wall's ends stays with the part at that end).
+        let profiles = match &original.kind {
+            ElementKind::Wall(w) => w.profile.as_ref().map(|profile| profile.split(len, t)),
+            _ => None,
+        };
+        if let (ElementKind::Wall(w), Some((_, after))) = (&mut second.kind, &profiles) {
+            w.profile = after.clone();
+        }
         set_line(&mut second, p, b);
         if let (Some(c), Some(bulge)) = (arc, bulge_mut(&mut second)) {
             *bulge = c.bulge_between(t, len);
@@ -419,6 +506,9 @@ impl EditCtx<'_> {
         }
         if let Some(el) = self.element_mut(id) {
             set_line(el, a, p);
+            if let (ElementKind::Wall(w), Some((before, _))) = (&mut el.kind, &profiles) {
+                w.profile = before.clone();
+            }
             if let (Some(c), Some(bulge)) = (arc, bulge_mut(el)) {
                 *bulge = c.bulge_between(0.0, t);
             }
@@ -481,6 +571,15 @@ impl EditCtx<'_> {
         copy.id = ElementId(self.alloc_id());
         copy.uid = Default::default();
         match &mut copy.kind {
+            // A spline wall's copy follows it at that distance, as near as a spline does
+            // (none where the copy would bend too tightly for the wall).
+            ElementKind::Wall(w) if w.spline.is_some() => {
+                let moved = w.spline.as_ref().and_then(|s| s.offset(distance)).ok_or(EditError::Degenerate)?;
+                if self.project().check_wall_spline(copy.type_id, w.location_line, &moved).is_err() {
+                    return Err(EditError::Degenerate);
+                }
+                w.spline = Some(moved);
+            }
             // An arc wall's copy is concentric (with the same sweep).
             ElementKind::Wall(w) if w.arc().is_some() => {
                 let arc = w.arc().ok_or(EditError::NotLinear)?;
@@ -569,6 +668,7 @@ mod tests {
                         phase_demolished: None,
                         design_option: None,
                         paints: Vec::new(),
+                        plugin_data: Default::default(),
                     })
                 })
                 .collect()
@@ -582,6 +682,81 @@ mod tests {
 
     fn v(x: f64, y: f64) -> DVec2 {
         DVec2::new(x, y)
+    }
+
+    fn ids_of(list: &[ElementId]) -> Vec<u64> {
+        list.iter().map(|e| e.0).collect()
+    }
+
+    /// Issue #406: the chain of walls joined end to end.
+    #[test]
+    fn wall_chains_follow_joined_ends() {
+        // An open chain of three, drawn in any direction.
+        let (doc, ids) = doc_with_walls(&[
+            (v(0.0, 0.0), v(4.0, 0.0)),
+            (v(4.0, 3.0), v(4.0, 0.0)),
+            (v(4.0, 3.0), v(0.0, 3.0)),
+            (v(10.0, 0.0), v(12.0, 0.0)),
+        ]);
+        let chain = wall_chain(&doc.project, ids[1]);
+        assert_eq!(ids_of(&chain), ids_of(&[ids[2], ids[1], ids[0]]), "in order along the chain");
+        let mut from_end = wall_chain(&doc.project, ids[2]);
+        from_end.sort();
+        assert_eq!(from_end, ids[..3].to_vec());
+        // A wall the view does not draw joins nothing: the chain ends before it.
+        let hidden = ids[1];
+        assert_eq!(wall_chain_among(&doc.project, ids[0], &mut |w| w != hidden), vec![ids[0]]);
+        assert_eq!(wall_chain_among(&doc.project, ids[2], &mut |w| w != hidden), vec![ids[2]]);
+        // A lone wall is its own chain; what is no wall has none.
+        assert_eq!(wall_chain(&doc.project, ids[3]), vec![ids[3]]);
+        assert!(wall_chain(&doc.project, ElementId(999_999)).is_empty());
+        // Ends within a millimeter join; farther ones do not.
+        let (doc, ids) = doc_with_walls(&[(v(0.0, 0.0), v(4.0, 0.0)), (v(4.0005, 0.0), v(8.0, 0.0))]);
+        assert_eq!(wall_chain(&doc.project, ids[0]).len(), 2);
+        let (doc, ids) = doc_with_walls(&[(v(0.0, 0.0), v(4.0, 0.0)), (v(4.002, 0.0), v(8.0, 0.0))]);
+        assert_eq!(wall_chain(&doc.project, ids[0]), vec![ids[0]]);
+    }
+
+    #[test]
+    fn a_closed_chain_has_each_wall_once() {
+        let (doc, ids) = doc_with_walls(&[
+            (v(0.0, 0.0), v(5.0, 0.0)),
+            (v(5.0, 0.0), v(5.0, 4.0)),
+            (v(5.0, 4.0), v(0.0, 4.0)),
+            (v(0.0, 4.0), v(0.0, 0.0)),
+        ]);
+        for id in &ids {
+            let mut chain = wall_chain(&doc.project, *id);
+            assert_eq!(chain.len(), 4, "{chain:?}");
+            chain.sort();
+            assert_eq!(chain, ids);
+        }
+    }
+
+    #[test]
+    fn a_chain_stops_at_a_branch_and_on_other_levels() {
+        // Three walls meet at (4, 0): a T split at the joint. Each stops there.
+        let (doc, ids) = doc_with_walls(&[
+            (v(0.0, 0.0), v(4.0, 0.0)),
+            (v(4.0, 0.0), v(8.0, 0.0)),
+            (v(4.0, 0.0), v(4.0, 5.0)),
+            (v(4.0, 5.0), v(9.0, 5.0)),
+        ]);
+        assert_eq!(wall_chain(&doc.project, ids[0]), vec![ids[0]]);
+        assert_eq!(ids_of(&wall_chain(&doc.project, ids[3])), ids_of(&[ids[2], ids[3]]));
+        // A stem ending on the middle of a wall (no end there) stops too.
+        let (doc, ids) = doc_with_walls(&[(v(0.0, 0.0), v(8.0, 0.0)), (v(4.0, 0.0), v(4.0, 5.0))]);
+        assert_eq!(wall_chain(&doc.project, ids[1]), vec![ids[1]]);
+        // Walls on another level do not join.
+        let (mut doc, ids) = doc_with_walls(&[(v(0.0, 0.0), v(4.0, 0.0)), (v(4.0, 0.0), v(4.0, 4.0))]);
+        assert_eq!(wall_chain(&doc.project, ids[0]).len(), 2);
+        let other = doc.project.levels.get(1).map(|l| l.id).expect("the template has two levels");
+        doc.edit("level", |e| {
+            if let Some(el) = e.element_mut(ids[1]) {
+                el.level = other;
+            }
+        });
+        assert_eq!(wall_chain(&doc.project, ids[0]), vec![ids[0]]);
     }
 
     #[test]
@@ -619,6 +794,7 @@ mod tests {
                 phase_demolished: None,
                 design_option: None,
                 paints: Vec::new(),
+                plugin_data: Default::default(),
             })
         });
         // Split at x = 6: the door (at 8) moves to the second wall at 2.
@@ -764,6 +940,7 @@ mod tests {
                 phase_demolished: None,
                 design_option: None,
                 paints: Vec::new(),
+                plugin_data: Default::default(),
             })
         });
         let outer = path(&doc.project, ids[1]).unwrap();

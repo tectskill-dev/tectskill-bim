@@ -38,7 +38,7 @@ pub enum SizeArg {
 }
 
 impl SizeArg {
-    fn size(&self) -> Result<SheetSize> {
+    pub(crate) fn size(&self) -> Result<SheetSize> {
         let size = match self {
             SizeArg::Iso(s) => SheetSize::from_name(s).ok_or_else(|| {
                 EngineError::invalid(format!(
@@ -60,7 +60,7 @@ impl SizeArg {
 }
 
 /// A title block type by id or name.
-fn title_block_type(p: &Project, r: &Ref) -> Result<ElementTypeId> {
+pub(crate) fn title_block_type(p: &Project, r: &Ref) -> Result<ElementTypeId> {
     let id = refs::element_type(p, r)?;
     if p.title_blocks().contains(&id) { Ok(id) } else { Err(EngineError::invalid("not a title block type")) }
 }
@@ -469,8 +469,8 @@ impl SheetPieceArg {
                 width: width.text()?,
                 height: height.text()?,
                 image: {
-                    if image_path.is_some() {
-                        s.require_files("image_path")?;
+                    if let Some(path) = image_path {
+                        s.require_read("image_path", path)?;
                     }
                     read_picture(image_path.as_deref(), image.as_deref())?
                 },
@@ -693,8 +693,8 @@ impl Command for ComponentSheetPieceSet {
         let picture = match (&self.image_path, &self.image) {
             (None, None) => None,
             (path, text) => {
-                if path.is_some() {
-                    s.require_files("image_path")?;
+                if let Some(path) = path {
+                    s.require_read("image_path", path)?;
                 }
                 Some(read_picture(path.as_deref(), text.as_deref())?)
             }

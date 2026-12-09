@@ -12,6 +12,7 @@
 //! other are errors, with the point where they happen.
 
 use crate::arc::{ARC_STEP, Arc, segments};
+use crate::spline;
 use crate::transform::PlanTransform;
 use glam::DVec2;
 use serde::{Deserialize, Serialize};
@@ -27,7 +28,7 @@ pub const MAX_CURVES: usize = 2000;
 pub const MAX_POINTS: usize = 8192;
 
 /// A curve of a sketch, in plan coordinates (meters).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum SketchCurve {
     Line {
         a: DVec2,
@@ -56,6 +57,12 @@ pub enum SketchCurve {
         #[serde(default = "full_turn")]
         sweep_deg: f64,
     },
+    /// A chain of cubic Bézier segments through its control points
+    /// (`3n + 1` of them, see [`crate::spline`]); closed when it ends where
+    /// it starts.
+    Spline {
+        points: Vec<DVec2>,
+    },
 }
 
 fn full_turn() -> f64 {
@@ -71,6 +78,7 @@ impl SketchCurve {
     /// Finite numbers and a size: lines and arcs with distinct ends, positive radii.
     pub fn is_valid(&self) -> bool {
         match *self {
+            SketchCurve::Spline { ref points } => spline::is_valid(points),
             SketchCurve::Line { a, b } => a.is_finite() && b.is_finite() && a.distance(b) > JOIN_TOL,
             SketchCurve::Arc { a, b, bulge } => {
                 a.is_finite() && b.is_finite() && bulge.is_finite() && a.distance(b) > JOIN_TOL
@@ -93,6 +101,7 @@ impl SketchCurve {
         match *self {
             SketchCurve::Circle { .. } => true,
             SketchCurve::Ellipse { sweep_deg, .. } => sweep_deg.abs() >= 360.0 - 1e-9,
+            SketchCurve::Spline { ref points } => spline::is_closed(points),
             _ => false,
         }
     }
@@ -108,6 +117,7 @@ impl SketchCurve {
                 self.ellipse_point(start_deg.to_radians()),
                 self.ellipse_point((start_deg + sweep_deg).to_radians()),
             )),
+            SketchCurve::Spline { ref points } => points.first().copied().zip(points.last().copied()),
             SketchCurve::Circle { .. } => None,
         }
     }
@@ -153,6 +163,7 @@ impl SketchCurve {
                 let t0 = start_deg.to_radians();
                 (0..=n).map(|i| self.ellipse_point(t0 + sweep * i as f64 / n as f64)).collect()
             }
+            SketchCurve::Spline { ref points } => spline::flatten(points),
         }
     }
 
@@ -182,6 +193,7 @@ impl SketchCurve {
                 start_deg.to_radians(),
                 sweep_deg.clamp(-360.0, 360.0).to_radians(),
             ),
+            SketchCurve::Spline { ref points } => spline::swept_area(points),
         }
     }
 
@@ -193,6 +205,7 @@ impl SketchCurve {
     /// The same curve run the other way.
     pub fn reversed(&self) -> Self {
         match *self {
+            SketchCurve::Spline { ref points } => SketchCurve::Spline { points: spline::reversed(points) },
             SketchCurve::Line { a, b } => SketchCurve::Line { a: b, b: a },
             SketchCurve::Arc { a, b, bulge } => SketchCurve::Arc { a: b, b: a, bulge: -bulge },
             SketchCurve::Ellipse { center, radii, rotation_deg, start_deg, sweep_deg } => SketchCurve::Ellipse {
@@ -202,7 +215,7 @@ impl SketchCurve {
                 start_deg: start_deg + sweep_deg,
                 sweep_deg: -sweep_deg,
             },
-            c @ SketchCurve::Circle { .. } => c,
+            ref c @ SketchCurve::Circle { .. } => c.clone(),
         }
     }
 
@@ -231,6 +244,7 @@ impl SketchCurve {
                     *sweep_deg = -*sweep_deg;
                 }
             }
+            SketchCurve::Spline { points } => points.iter_mut().for_each(|p| *p = t.apply(*p)),
         }
     }
 }
@@ -352,7 +366,7 @@ impl Sketch {
     /// The closed loops the curves make, each as points without the closing
     /// repeat.
     pub fn loops(&self) -> Result<Vec<Vec<DVec2>>, SketchError> {
-        Ok(self.walk()?.into_iter().map(|(pts, _)| pts).collect())
+        Ok(self.walk()?.into_iter().map(|(pts, ..)| pts).collect())
     }
 
     /// The exact area the sketch encloses: its outline less its openings,
@@ -365,7 +379,7 @@ impl Sketch {
         let outer = (0..loops.len()).max_by(|&a, &b| area(&loops[a].0).total_cmp(&area(&loops[b].0)));
         let Some(outer) = outer else { return Err(SketchError::Empty) };
         let mut total = 0.0;
-        for (i, (_, swept)) in loops.iter().enumerate() {
+        for (i, (_, swept, _)) in loops.iter().enumerate() {
             total += if i == outer { swept.abs() } else { -swept.abs() };
         }
         Ok(total.max(0.0))
@@ -377,8 +391,28 @@ impl Sketch {
         self.curves.iter().any(SketchCurve::is_curved)
     }
 
-    /// The loops as points, each with its exact signed area.
-    fn walk(&self) -> Result<Vec<(Vec<DVec2>, f64)>, SketchError> {
+    /// The outline's curves and each opening's, as [`Self::profile`] tells
+    /// them apart, every loop's curves in order from end to end (some run
+    /// the other way, as [`SketchCurve::reversed`]); the outline turns
+    /// counter-clockwise and the openings clockwise.
+    #[allow(clippy::type_complexity)]
+    pub fn curve_profile(&self) -> Result<(Vec<SketchCurve>, Vec<Vec<SketchCurve>>), SketchError> {
+        self.profile()?;
+        let mut loops = self.walk()?;
+        let outer = (0..loops.len()).max_by(|&a, &b| area(&loops[a].0).total_cmp(&area(&loops[b].0)));
+        let Some(outer) = outer else { return Err(SketchError::Empty) };
+        // A loop whose area has the other sign runs the other way.
+        let turned = |(_, swept, curves): (Vec<DVec2>, f64, Vec<SketchCurve>), ccw: bool| {
+            if (swept > 0.0) == ccw { curves } else { curves.iter().rev().map(SketchCurve::reversed).collect() }
+        };
+        let outline = turned(loops.swap_remove(outer), true);
+        Ok((outline, loops.into_iter().map(|l| turned(l, false)).collect()))
+    }
+
+    /// The loops as points, each with its exact signed area and its curves
+    /// in order.
+    #[allow(clippy::type_complexity)]
+    fn walk(&self) -> Result<Vec<(Vec<DVec2>, f64, Vec<SketchCurve>)>, SketchError> {
         if self.curves.is_empty() {
             return Err(SketchError::Empty);
         }
@@ -390,16 +424,18 @@ impl Sketch {
         }
         let mut loops: Vec<Vec<DVec2>> = Vec::new();
         let mut swept: Vec<f64> = Vec::new();
+        let mut chains: Vec<Vec<SketchCurve>> = Vec::new();
         // Closed curves are loops of their own.
         for c in self.curves.iter().filter(|c| c.is_closed()) {
             let mut pts = c.points();
             pts.pop();
             loops.push(pts);
             swept.push(c.swept_area());
+            chains.push(vec![c.clone()]);
         }
         // Open curves meet at nodes: ends within the tolerance.
         let open: Vec<(SketchCurve, DVec2, DVec2)> =
-            self.curves.iter().filter_map(|c| c.ends().map(|(a, b)| (*c, a, b))).collect();
+            self.curves.iter().filter_map(|c| c.ends().map(|(a, b)| (c.clone(), a, b))).collect();
         let mut nodes: Vec<DVec2> = Vec::new();
         let node_of = |p: DVec2, nodes: &mut Vec<DVec2>| match nodes.iter().position(|q| q.distance(p) <= JOIN_TOL) {
             Some(i) => i,
@@ -430,19 +466,21 @@ impl Sketch {
                 continue;
             }
             let mut pts: Vec<DVec2> = Vec::new();
+            let mut chain: Vec<SketchCurve> = Vec::new();
             let mut loop_area = 0.0;
             let (mut curve, mut from) = (first, ends[first].0);
             // Every curve is used once: the walk is bounded by their count.
             for _ in 0..open.len() {
                 used[curve] = true;
-                let (c, _, _) = open[curve];
+                let Some((c, _, _)) = open.get(curve) else { break };
                 let (s, e) = ends[curve];
-                let (c, next) = if s == from { (c, e) } else { (c.reversed(), s) };
+                let (c, next) = if s == from { (c.clone(), e) } else { (c.reversed(), s) };
                 loop_area += c.swept_area();
                 let mut cp = c.points();
                 // The joint is written once: the next curve starts there.
                 cp.pop();
                 pts.extend(cp);
+                chain.push(c);
                 from = next;
                 let Some(&following) = at[from].iter().find(|&&k| k != curve) else { break };
                 if used[following] {
@@ -452,6 +490,7 @@ impl Sketch {
             }
             loops.push(pts);
             swept.push(loop_area);
+            chains.push(chain);
         }
         if loops.iter().map(Vec::len).sum::<usize>() > MAX_POINTS {
             return Err(SketchError::TooLarge);
@@ -464,7 +503,7 @@ impl Sketch {
                 return Err(SketchError::NoArea(l.first().copied().unwrap_or_default()));
             }
         }
-        Ok(loops.into_iter().zip(swept).collect())
+        Ok(loops.into_iter().zip(swept).zip(chains).map(|((pts, swept), chain)| (pts, swept, chain)).collect())
     }
 
     /// The outline (the loop around all the others) and the openings in it.

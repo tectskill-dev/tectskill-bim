@@ -27,10 +27,12 @@ struct Settings {
     line_styles: crate::detail::LineStyles,
     fill_patterns: crate::fill_pattern::FillPatterns,
     profiles: BTreeMap<crate::ProfileId, crate::structural_profile::ProfileDef>,
+    pipe_series: BTreeMap<crate::PipeSeriesId, crate::PipeSeries>,
     option_sets: Vec<crate::OptionSet>,
     browser: crate::browser::BrowserOrganization,
     bar_marking: crate::bar_marks::BarMarking,
     sun_presets: Vec<crate::sun::SunPreset>,
+    plugin_data: crate::plugin_data::PluginData,
 }
 
 impl Settings {
@@ -53,10 +55,12 @@ impl Settings {
             line_styles: p.line_styles.clone(),
             fill_patterns: p.fill_patterns.clone(),
             profiles: p.profiles.clone(),
+            pipe_series: p.pipe_series.clone(),
             option_sets: p.option_sets.clone(),
             browser: p.browser.clone(),
             bar_marking: p.bar_marking.clone(),
             sun_presets: p.sun_presets.clone(),
+            plugin_data: p.plugin_data.clone(),
         }
     }
 
@@ -78,10 +82,12 @@ impl Settings {
         p.line_styles = self.line_styles;
         p.fill_patterns = self.fill_patterns;
         p.profiles = self.profiles;
+        p.pipe_series = self.pipe_series;
         p.option_sets = self.option_sets;
         p.browser = self.browser;
         p.bar_marking = self.bar_marking;
         p.sun_presets = self.sun_presets;
+        p.plugin_data = self.plugin_data;
     }
 }
 
@@ -93,6 +99,8 @@ pub struct Transaction {
     views: BTreeMap<ViewId, Change<View>>,
     types: BTreeMap<ElementTypeId, Change<ElementType>>,
     settings: Option<Change<Settings>>,
+    /// Identity of the step in the undo history (see [`Document::undo_top_id`]).
+    serial: u64,
 }
 
 fn put<K: Ord, V>(map: &mut BTreeMap<K, V>, key: K, value: Option<V>) {
@@ -181,6 +189,11 @@ pub struct EditCtx<'a> {
 }
 
 impl<'a> EditCtx<'a> {
+    /// Whether this edit has changed element `id` so far (added, removed or changed).
+    pub(crate) fn has_changed(&self, id: ElementId) -> bool {
+        self.tx.elements.get(&id).is_some_and(|c| c.0.as_ref() != self.project.elements.get(&id))
+    }
+
     pub fn project(&self) -> &Project {
         self.project
     }
@@ -282,6 +295,17 @@ impl<'a> EditCtx<'a> {
                 self.touch_settings();
                 self.project.joins.retain(|&(a, b)| a != id && b != id);
             }
+            // A marker's interior elevations go with it, and a wall's own view of a
+            // marker with it; a room's markers stay, with no room.
+            for view in self.project.interior_views_of(id) {
+                self.remove_view(view);
+            }
+            let markers: Vec<ElementId> = self.project.markers_in_room(id).collect();
+            for m in markers {
+                if let Some(crate::ElementKind::InteriorMarker(marker)) = self.element_mut(m).map(|e| &mut e.kind) {
+                    marker.room = None;
+                }
+            }
             // A board's diagrams go with it.
             let diagrams: Vec<ViewId> = self
                 .project
@@ -304,7 +328,18 @@ impl<'a> EditCtx<'a> {
                 for group in self.project.groups.values_mut() {
                     group.members.remove(&id);
                 }
-                self.project.groups.retain(|_, g| !g.members.is_empty());
+                self.prune_groups();
+            }
+        }
+    }
+
+    /// Drop empty groups, and the sources of copies whose source went.
+    fn prune_groups(&mut self) {
+        self.project.groups.retain(|_, g| !g.members.is_empty());
+        let ids: std::collections::BTreeSet<crate::GroupId> = self.project.groups.keys().copied().collect();
+        for group in self.project.groups.values_mut() {
+            if group.source.is_some_and(|s| !ids.contains(&s)) {
+                group.source = None;
             }
         }
     }
@@ -374,6 +409,16 @@ impl<'a> EditCtx<'a> {
         }
         self.touch_type(id);
         self.project.types.get_mut(&id)
+    }
+
+    /// Tag, grid and view mark types drawn as a detail component that is
+    /// gone (or no longer a detail component) draw their plain symbol.
+    fn sync_tag_types(&mut self) {
+        for id in crate::tag::stale_symbols(&self.project.types) {
+            if let Some(t) = self.type_mut(id) {
+                crate::tag::reset_symbol(&mut t.data);
+            }
+        }
     }
 
     /// Remove a type (callers make sure no element uses it).
@@ -483,8 +528,8 @@ impl<'a> EditCtx<'a> {
         for group in self.project.groups.values_mut() {
             group.members.retain(|m| !members.contains(m));
         }
-        self.project.groups.retain(|_, g| !g.members.is_empty());
-        self.project.groups.insert(id, crate::Group { name, members });
+        self.project.groups.insert(id, crate::Group::new(name, members));
+        self.prune_groups();
         id
     }
 
@@ -495,6 +540,63 @@ impl<'a> EditCtx<'a> {
         }
         self.touch_settings();
         self.project.groups.remove(&id);
+        self.prune_groups();
+        true
+    }
+
+    /// Rename a group; returns whether it exists. Callers keep names unique.
+    pub fn rename_group(&mut self, id: crate::GroupId, name: String) -> bool {
+        if !self.project.groups.contains_key(&id) {
+            return false;
+        }
+        self.touch_settings();
+        if let Some(group) = self.project.groups.get_mut(&id) {
+            group.name = name;
+        }
+        true
+    }
+
+    /// Record the group `id` was placed as a copy of.
+    pub fn set_group_source(&mut self, id: crate::GroupId, source: Option<crate::GroupId>) {
+        if !self.project.groups.contains_key(&id) || source == Some(id) {
+            return;
+        }
+        self.touch_settings();
+        if let Some(group) = self.project.groups.get_mut(&id) {
+            group.source = source;
+        }
+        self.prune_groups();
+    }
+
+    /// Put `members` into group `id`, taking them out of any other group
+    /// (a group left empty goes); returns whether the group exists.
+    pub fn add_to_group(&mut self, id: crate::GroupId, members: &std::collections::BTreeSet<ElementId>) -> bool {
+        if !self.project.groups.contains_key(&id) {
+            return false;
+        }
+        self.touch_settings();
+        for (gid, group) in self.project.groups.iter_mut() {
+            if *gid == id {
+                group.members.extend(members.iter().copied());
+            } else {
+                group.members.retain(|m| !members.contains(m));
+            }
+        }
+        self.prune_groups();
+        true
+    }
+
+    /// Take `members` out of group `id` (a group left empty goes); returns
+    /// whether the group exists.
+    pub fn remove_from_group(&mut self, id: crate::GroupId, members: &std::collections::BTreeSet<ElementId>) -> bool {
+        if !self.project.groups.contains_key(&id) {
+            return false;
+        }
+        self.touch_settings();
+        if let Some(group) = self.project.groups.get_mut(&id) {
+            group.members.retain(|m| !members.contains(m));
+        }
+        self.prune_groups();
         true
     }
 
@@ -534,6 +636,49 @@ impl<'a> EditCtx<'a> {
         }
     }
 
+    /// Interior elevations look from where their marker and their wall put
+    /// them (see [`crate::Project::interior_frame`]); a view whose wall is
+    /// gone stays as it looked. Views of faces that are not of their
+    /// marker's mode go (a marker changed from sides to walls, or back).
+    fn sync_interior_views(&mut self) {
+        let p = &*self.project;
+        let stray: Vec<ViewId> = p
+            .views
+            .values()
+            .filter(|v| match &v.kind {
+                ViewKind::InteriorElevation { marker, face, .. } => {
+                    matches!(p.element(*marker).map(|e| &e.kind), Some(crate::ElementKind::InteriorMarker(m)) if !m.takes(*face))
+                }
+                _ => false,
+            })
+            .map(|v| v.id)
+            .collect();
+        for view in stray {
+            self.remove_view(view);
+        }
+        let p = &*self.project;
+        let changed: Vec<(ViewId, glam::DVec2, glam::DVec2)> = p
+            .views
+            .values()
+            .filter_map(|v| {
+                let ViewKind::InteriorElevation { marker, face, left, origin, look, .. } = &v.kind else {
+                    return None;
+                };
+                let Some(crate::ElementKind::InteriorMarker(m)) = p.element(*marker).map(|e| &e.kind) else {
+                    return None;
+                };
+                let want = p.interior_frame(m, *face, *left)?;
+                (want != (*origin, *look)).then_some((v.id, want.0, want.1))
+            })
+            .collect();
+        for (id, at, dir) in changed {
+            if let Some(ViewKind::InteriorElevation { origin, look, .. }) = self.view_mut(id).map(|v| &mut v.kind) {
+                *origin = at;
+                *look = dir;
+            }
+        }
+    }
+
     /// Keep view graphics consistent with the model: drop overrides of
     /// missing elements and missing filters, unassign missing templates,
     /// and copy each template's controlled properties into its views.
@@ -551,11 +696,24 @@ impl<'a> EditCtx<'a> {
                 t.graphics.filters.retain(|f| filters.contains_key(&f.filter));
             }
         }
+        let elevations = self.project.elevation_ids();
+        let level_ids: std::collections::BTreeSet<crate::LevelId> = self.project.levels.iter().map(|l| l.id).collect();
         let p = &*self.project;
         let changed: Vec<(ViewId, View)> = p
             .views
             .values()
-            .filter(|v| v.template.is_some() || !v.graphics.is_empty() || !v.tag_offsets.is_empty())
+            .filter(|v| {
+                v.template.is_some()
+                    || !v.graphics.is_empty()
+                    || !v.tag_offsets.is_empty()
+                    || !v.tags.is_empty()
+                    || !v.fitting_placements.is_empty()
+                    || v.fitting_tags
+                    || !v.tag_types.is_empty()
+                    || v.mark_type.is_some()
+                    || !v.mark_offsets.is_empty()
+                    || !v.level_heads.is_empty()
+            })
             .filter_map(|v| {
                 let mut new = v.clone();
                 match new.template.map(|t| p.templates.get(&t)) {
@@ -564,8 +722,14 @@ impl<'a> EditCtx<'a> {
                     None => {}
                 }
                 new.graphics.repair(&p.filters, Some(&|id| p.elements.contains_key(&id)));
-                // Tags of deleted elements go.
-                new.tag_offsets.retain(|id, o| p.elements.contains_key(id) && o.is_finite());
+                // Hidden marks of deleted views (or of views that lost their mark) go.
+                new.graphics.repair_hidden_marks(&|id| p.views.get(&id).is_some_and(|v| v.mark_category().is_some()));
+                // Tags of deleted elements (and fittings of deleted runs) and deleted tag types go.
+                crate::tag::repair_view_tags(&mut new, &p.elements, &p.types);
+                // Mark types and moved markers of deleted types and views go.
+                crate::view_mark::repair_view_marks(&mut new, &elevations, &p.types);
+                // Heads of deleted levels go.
+                crate::level_head::repair_view_level_heads(&mut new, &level_ids);
                 (new != *v).then_some((v.id, new))
             })
             .collect();
@@ -600,6 +764,12 @@ impl<'a> EditCtx<'a> {
         &mut self.project.sun_presets
     }
 
+    /// The data plugins keep on the project (see [`crate::plugin_data`]).
+    pub fn plugin_data_mut(&mut self) -> &mut crate::plugin_data::PluginData {
+        self.touch_settings();
+        &mut self.project.plugin_data
+    }
+
     /// Views whose sun's ground level is gone (deleted by this edit) lose it.
     fn sync_sun_ground(&mut self) {
         let p = &*self.project;
@@ -626,6 +796,12 @@ impl<'a> EditCtx<'a> {
     pub fn profiles_mut(&mut self) -> &mut BTreeMap<crate::ProfileId, crate::structural_profile::ProfileDef> {
         self.touch_settings();
         &mut self.project.profiles
+    }
+
+    /// The project's pipe series.
+    pub fn pipe_series_mut(&mut self) -> &mut BTreeMap<crate::PipeSeriesId, crate::PipeSeries> {
+        self.touch_settings();
+        &mut self.project.pipe_series
     }
 
     /// Construction phases, in time order.
@@ -663,7 +839,9 @@ impl<'a> EditCtx<'a> {
     }
 
     /// Walls attached to an element this edit deleted (or turned into
-    /// something that is no roof, ceiling or floor) keep their own top.
+    /// something that is no roof, ceiling or floor) keep their own top, and
+    /// roofs joined to one that is no roof are unjoined
+    /// ([`crate::Project::broken_roof_joins`]).
     fn sync_attachments(&mut self) {
         let p = &*self.project;
         let slab = |id: ElementId| {
@@ -683,6 +861,92 @@ impl<'a> EditCtx<'a> {
         for id in stale {
             if let Some(crate::ElementKind::Wall(w)) = self.element_mut(id).map(|e| &mut e.kind) {
                 w.attach_top = None;
+            }
+        }
+        // Roofs joined to a roof this edit deleted (or to themselves, to what
+        // is no roof, or round a loop) are built as drawn.
+        for id in self.project.broken_roof_joins() {
+            if let Some(crate::ElementKind::Roof(r)) = self.element_mut(id).map(|e| &mut e.kind) {
+                r.join_to = None;
+            }
+        }
+    }
+
+    /// Wall profiles follow what this edit did to their walls (see
+    /// [`crate::wall_profile`]): a wall whose length changed (its profile
+    /// left as it was) refits it, kept where it was along the wall (a start
+    /// moved along the wall's line shifts it back), cut at the ends and
+    /// following an end it reached where the wall grows, dropped when
+    /// nothing is left; a wall made curved or a curtain wall loses it; a
+    /// sketch that no longer makes the outline goes.
+    fn sync_wall_profiles(&mut self) {
+        let changed: Vec<(ElementId, Option<crate::Wall>)> = self
+            .element_changes()
+            .into_iter()
+            .map(|(id, before)| (id, before.and_then(|e| e.as_wall().cloned())))
+            .collect();
+        for (id, before) in changed {
+            let p = &*self.project;
+            let Some(e) = p.elements.get(&id) else { continue };
+            let Some(w) = e.as_wall() else { continue };
+            let Some(profile) = &w.profile else { continue };
+            let curtain = p.element_type(e.type_id).is_some_and(|t| t.curtain().is_some());
+            let fitted = if curtain || w.bulge != 0.0 || w.spline.is_some() {
+                None
+            } else {
+                match before.filter(|b| b.profile == w.profile && b.bulge == 0.0) {
+                    Some(b) if (b.length() - w.length()).abs() > 1e-9 => {
+                        let (dir, moved) = (b.direction(), w.start - b.start);
+                        // A start moved along the wall's own line: the profile stays where it was.
+                        let along = w.direction().dot(dir) > 1.0 - 1e-9 && moved.dot(dir.perp()).abs() < 1e-6;
+                        let shift = if along { moved.dot(dir) } else { 0.0 };
+                        profile.refit(b.length(), shift, w.length())
+                    }
+                    _ => {
+                        let mut kept = profile.clone();
+                        kept.drop_stale_sketch();
+                        Some(kept)
+                    }
+                }
+            };
+            if fitted.as_ref() == Some(profile) {
+                continue;
+            }
+            if let Some(crate::ElementKind::Wall(w)) = self.element_mut(id).map(|e| &mut e.kind) {
+                w.profile = fitted;
+            }
+        }
+    }
+
+    /// Spline walls (see [`crate::wall_spline`]) start and end where their
+    /// curves do and have no bulge. An edit that moved a wall's ends and
+    /// left its curve alone takes the curve along: the whole of it when
+    /// both ends moved alike, else each end's knot with its handle.
+    fn sync_wall_splines(&mut self) {
+        let changed: Vec<(ElementId, Option<crate::Wall>)> = self
+            .element_changes()
+            .into_iter()
+            .map(|(id, before)| (id, before.and_then(|e| e.as_wall().cloned())))
+            .collect();
+        for (id, before) in changed {
+            let Some(w) = self.project.elements.get(&id).and_then(|e| e.as_wall()) else { continue };
+            let Some(mut spline) = w.spline.clone() else { continue };
+            if let Some(b) = before.filter(|b| b.spline.as_ref() == Some(&spline)) {
+                let (at_start, at_end) = (w.start - b.start, w.end - b.end);
+                if at_start.distance(at_end) < 1e-12 {
+                    spline.map(|p| p + at_start);
+                } else {
+                    spline.move_end(true, at_start);
+                    spline.move_end(false, at_end);
+                }
+            }
+            let Some((start, end)) = spline.ends() else { continue };
+            if w.spline.as_ref() == Some(&spline) && w.start == start && w.end == end && w.bulge == 0.0 {
+                continue;
+            }
+            if let Some(crate::ElementKind::Wall(w)) = self.element_mut(id).map(|e| &mut e.kind) {
+                (w.start, w.end, w.bulge) = (start, end, 0.0);
+                w.spline = Some(spline);
             }
         }
     }
@@ -736,9 +1000,29 @@ impl<'a> EditCtx<'a> {
                 e.kind = crate::ElementKind::Pile(pile);
             }
         }
+        // A pile the layout adds takes the reinforcement of its cap's piles: the
+        // sets of the first of them (in the layout) that has any, as the piles
+        // kept keep theirs and those removed take theirs along.
+        let mut templates: BTreeMap<ElementId, Vec<(crate::ElementTypeId, crate::Rebar)>> = BTreeMap::new();
+        for (_, _, pile) in &plan.add {
+            let Some(cap) = pile.cap.map(|c| c.cap) else { continue };
+            if templates.contains_key(&cap) {
+                continue;
+            }
+            let mut piles: Vec<(u32, ElementId)> =
+                self.project.piles_of(cap).map(|(e, p)| (p.cap.map_or(0, |c| c.index), e.id)).collect();
+            piles.sort();
+            let sets = piles
+                .iter()
+                .map(|(_, id)| self.project.rebar_of(*id).map(|(e, r)| (e.type_id, r.clone())).collect::<Vec<_>>())
+                .find(|sets| !sets.is_empty())
+                .unwrap_or_default();
+            templates.insert(cap, sets);
+        }
         for (level, type_id, pile) in plan.add {
             let id = ElementId(self.alloc_id());
             let mark = self.project.next_mark(crate::Category::Pile);
+            let sets = pile.cap.and_then(|c| templates.get(&c.cap)).cloned().unwrap_or_default();
             self.add_element(Element {
                 id,
                 level,
@@ -751,7 +1035,25 @@ impl<'a> EditCtx<'a> {
                 phase_demolished: None,
                 design_option: None,
                 paints: Vec::new(),
+                plugin_data: Default::default(),
             });
+            for (set_type, set) in sets {
+                let set_id = ElementId(self.alloc_id());
+                self.add_element(Element {
+                    id: set_id,
+                    level,
+                    type_id: set_type,
+                    mark: String::new(),
+                    comments: String::new(),
+                    kind: crate::ElementKind::Rebar(crate::Rebar { host: id, ..set }),
+                    uid: Default::default(),
+                    phase_created: Default::default(),
+                    phase_demolished: None,
+                    design_option: None,
+                    paints: Vec::new(),
+                    plugin_data: Default::default(),
+                });
+            }
         }
     }
 
@@ -969,8 +1271,34 @@ impl<'a> EditCtx<'a> {
         }
     }
 
+    /// Pipe types of a series keep their row's outside diameter; types whose
+    /// series or size is gone drop the reference and keep the diameter. Runs
+    /// when this edit touched settings (series live there) or a pipe type,
+    /// and writes only what changes.
+    fn sync_pipe_series(&mut self) {
+        let settings = self.tx.settings.is_some();
+        let fixes: Vec<(ElementTypeId, crate::TypeData)> = self
+            .project
+            .types
+            .values()
+            .filter(|t| settings || self.tx.types.contains_key(&t.id))
+            .filter_map(|t| {
+                let fix = crate::pipe_series_project::pipe_fix(self.project, &t.data)?;
+                let mut data = t.data.clone();
+                crate::pipe_series_project::apply_pipe_fix(&mut data, fix).then_some((t.id, data))
+            })
+            .collect();
+        for (id, data) in fixes {
+            if let Some(t) = self.type_mut(id) {
+                t.data = data;
+            }
+        }
+    }
+
     /// Fill in "after" states and drop no-op entries.
     fn finish(mut self) -> Transaction {
+        // Pipe types follow their series rows.
+        self.sync_pipe_series();
         // Legacy sections follow their profiles first, so what reads them below sees the new size.
         self.sync_profiles();
         // Member hosts (steel buildings, trusses) next: they read what the
@@ -981,6 +1309,10 @@ impl<'a> EditCtx<'a> {
         self.sync_pads();
         self.sync_piles();
         self.sync_attachments();
+        self.sync_wall_splines();
+        self.sync_wall_profiles();
+        // Locked dimensions move what they lock before the dimensions follow.
+        self.hold_locked_dimensions();
         self.sync_dimensions();
         self.sync_phases();
         self.sync_options();
@@ -988,7 +1320,9 @@ impl<'a> EditCtx<'a> {
         self.sync_member_phases();
         self.sync_sketches();
         self.sync_callouts();
+        self.sync_interior_views();
         self.sync_sun_ground();
+        self.sync_tag_types();
         self.sync_views();
         let p = &*self.project;
         self.tx.elements.retain(|id, c| {
@@ -1013,6 +1347,60 @@ impl<'a> EditCtx<'a> {
     }
 }
 
+/// What a [`Document`] notes while its journal is on (see
+/// [`Document::start_journal`]): each element's state before the first
+/// change since, and whether anything else changed.
+#[derive(Debug, Clone, Default)]
+struct Journal {
+    before: BTreeMap<ElementId, Option<Element>>,
+    other: bool,
+}
+
+impl Journal {
+    /// Note the state before `tx` is applied (`forward`: done or redone;
+    /// otherwise undone).
+    fn note(&mut self, tx: &Transaction, forward: bool) {
+        for (id, (before, after)) in &tx.elements {
+            self.before.entry(*id).or_insert_with(|| if forward { before.clone() } else { after.clone() });
+        }
+        if !tx.views.is_empty() || !tx.types.is_empty() || tx.settings.is_some() {
+            self.other = true;
+        }
+    }
+}
+
+/// The net changes to a document's elements since its journal was started
+/// ([`Document::take_journal`]): ids in ascending order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ElementChanges {
+    pub added: Vec<ElementId>,
+    pub modified: Vec<ElementId>,
+    pub removed: Vec<ElementId>,
+    /// Something other than elements changed too (types, views, levels,
+    /// settings, plugin data of the project).
+    pub other: bool,
+}
+
+impl ElementChanges {
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.modified.is_empty() && self.removed.is_empty() && !self.other
+    }
+}
+
+/// A point of a [`Document`]'s undo history ([`Document::history_mark`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HistoryMark {
+    depth: usize,
+    merge_key: Option<u64>,
+}
+
+impl HistoryMark {
+    /// The undo depth then.
+    pub fn depth(&self) -> usize {
+        self.depth
+    }
+}
+
 /// An open project plus its undo history and file state. Cloned to run a
 /// long command (an import) on another thread while the app keeps drawing.
 #[derive(Clone)]
@@ -1027,9 +1415,13 @@ pub struct Document {
     view_state_changed: bool,
     /// Merge key of the last recorded transaction, for coalescing.
     last_merge_key: Option<u64>,
+    /// The last identity given to an undo step.
+    serials: u64,
     /// The phase new elements are built in (the active view's; `None`:
     /// the last phase). Display state: not saved, not undone.
     pub creation_phase: Option<crate::PhaseId>,
+    /// What changed since [`Document::start_journal`], while it is on.
+    journal: Option<Journal>,
 }
 
 impl Document {
@@ -1044,7 +1436,94 @@ impl Document {
             saved_revision: 1,
             view_state_changed: false,
             last_merge_key: None,
+            serials: 0,
             creation_phase: None,
+            journal: None,
+        }
+    }
+
+    /// Start noting which elements the edits, undos and redos from now on
+    /// change (anew, if it was on). Each change notes the state of the
+    /// elements it touches before it, once per element (one clone), so the
+    /// cost follows the size of the changes; nothing is noted while it is
+    /// off.
+    pub fn start_journal(&mut self) {
+        self.journal = Some(Journal::default());
+    }
+
+    /// Stop the journal and return the net changes since it started: an
+    /// element is added, removed or modified when its state now differs from
+    /// its state then (compared with `PartialEq`), so changes that cancel out
+    /// leave nothing. `None` when the journal was off.
+    pub fn take_journal(&mut self) -> Option<ElementChanges> {
+        let journal = self.journal.take()?;
+        let mut changes = ElementChanges { other: journal.other, ..ElementChanges::default() };
+        for (id, before) in journal.before {
+            match (before, self.project.elements.get(&id)) {
+                (None, Some(_)) => changes.added.push(id),
+                (Some(_), None) => changes.removed.push(id),
+                (Some(b), Some(a)) if b != *a => changes.modified.push(id),
+                _ => {}
+            }
+        }
+        Some(changes)
+    }
+
+    /// Note `tx` in the journal, if it is on (before it is applied).
+    fn note(&mut self, tx: &Transaction, forward: bool) {
+        if let Some(j) = &mut self.journal {
+            j.note(tx, forward);
+        }
+    }
+
+    /// Where the undo history stands: its depth and the merge key of its
+    /// last step (see [`Document::fold_since`]).
+    pub fn history_mark(&self) -> HistoryMark {
+        HistoryMark { depth: self.undo.len(), merge_key: self.last_merge_key }
+    }
+
+    /// Fold the undo steps recorded since `mark` into the step that was on
+    /// top of the history then, which keeps its name (follow-up edits that
+    /// belong to it, like a plugin's event handlers keeping their data in
+    /// step with the edit). Its merge key stays too, so the next edit merged
+    /// with that key (a value still being dragged) still merges into it. The
+    /// folded step gets a new identity ([`Document::undo_top_id`]). Returns
+    /// whether anything was folded: nothing is when no step was recorded
+    /// since, or when there was no step to fold into.
+    pub fn fold_since(&mut self, mark: HistoryMark) -> bool {
+        if mark.depth == 0 || mark.depth > self.undo.len() {
+            return false;
+        }
+        if mark.depth == self.undo.len() {
+            // Nothing recorded since (or what was is discarded): the merge
+            // goes on as it was.
+            self.last_merge_key = mark.merge_key;
+            return false;
+        }
+        let newer = self.undo.split_off(mark.depth);
+        let serial = self.next_serial();
+        let Some(top) = self.undo.last_mut() else { return false };
+        for tx in newer {
+            top.merge(tx);
+        }
+        top.prune();
+        top.serial = serial;
+        if top.is_empty() {
+            self.undo.pop();
+        }
+        self.last_merge_key = mark.merge_key;
+        true
+    }
+
+    /// Undo the steps recorded since undo depth `depth` and drop them: they
+    /// cannot be redone (edits that failed, like a plugin event handler's).
+    pub fn discard_since(&mut self, depth: usize) {
+        while self.undo.len() > depth {
+            let Some(tx) = self.undo.pop() else { break };
+            self.note(&tx, false);
+            tx.apply(&mut self.project, false);
+            self.last_merge_key = None;
+            self.revision += 1;
         }
     }
 
@@ -1110,6 +1589,22 @@ impl Document {
         self.undo.len()
     }
 
+    /// Identity of the step on top of the undo history (`None` when there is
+    /// nothing to undo). Each step recorded gets one never given before in
+    /// this document, and a step another edit is folded into (a merged edit,
+    /// a squash) gets a new one; a step undone and redone keeps its own. So a
+    /// caller that kept the identity of a step it made can tell whether that
+    /// step, unchanged, is still the one [`Document::undo`] would undo.
+    pub fn undo_top_id(&self) -> Option<u64> {
+        self.undo.last().map(|t| t.serial)
+    }
+
+    /// A new step identity.
+    fn next_serial(&mut self) -> u64 {
+        self.serials = self.serials.wrapping_add(1);
+        self.serials
+    }
+
     /// Fold the undo steps recorded since undo depth `depth` into one step
     /// named `name` (a command made of other commands, undone at once).
     /// Changes that cancel out are dropped, and so is the step if nothing is
@@ -1125,6 +1620,7 @@ impl Document {
         }
         tx.prune();
         tx.name = name.into();
+        tx.serial = self.next_serial();
         self.last_merge_key = None;
         if tx.is_empty() {
             return false;
@@ -1147,11 +1643,14 @@ impl Document {
         let result = f(&mut ctx);
         let tx = ctx.finish();
         if !tx.is_empty() {
+            self.note(&tx, true);
+            let serial = self.next_serial();
             match self.undo.last_mut() {
                 Some(last) if merge_key.is_some() && merge_key == self.last_merge_key && self.redo.is_empty() => {
                     last.merge(tx);
+                    last.serial = serial;
                 }
-                _ => self.undo.push(tx),
+                _ => self.undo.push(Transaction { serial, ..tx }),
             }
             self.last_merge_key = merge_key;
             self.redo.clear();
@@ -1194,11 +1693,14 @@ impl Document {
             return outcome;
         }
         if !tx.is_empty() {
+            self.note(&tx, true);
+            let serial = self.next_serial();
             match self.undo.last_mut() {
                 Some(last) if merge_key.is_some() && merge_key == self.last_merge_key && self.redo.is_empty() => {
                     last.merge(tx);
+                    last.serial = serial;
                 }
-                _ => self.undo.push(tx),
+                _ => self.undo.push(Transaction { serial, ..tx }),
             }
             self.last_merge_key = merge_key;
             self.redo.clear();
@@ -1225,6 +1727,7 @@ impl Document {
 
     pub fn undo(&mut self) -> bool {
         let Some(tx) = self.undo.pop() else { return false };
+        self.note(&tx, false);
         tx.apply(&mut self.project, false);
         self.redo.push(tx);
         self.last_merge_key = None;
@@ -1234,6 +1737,7 @@ impl Document {
 
     pub fn redo(&mut self) -> bool {
         let Some(tx) = self.redo.pop() else { return false };
+        self.note(&tx, true);
         tx.apply(&mut self.project, true);
         self.undo.push(tx);
         self.last_merge_key = None;
@@ -1330,8 +1834,71 @@ mod tests {
                 phase_demolished: None,
                 design_option: None,
                 paints: Vec::new(),
+                plugin_data: Default::default(),
             })
         })
+    }
+
+    #[test]
+    fn folded_edits_join_the_top_step_and_keep_its_merge() {
+        let mut doc = Document::new(Project::from_template());
+        let before = doc.project.clone();
+        // Nothing to fold into.
+        let mark = doc.history_mark();
+        doc.edit("a", |e| e.info_mut().name = "a".into());
+        assert!(!doc.fold_since(mark) && doc.undo_depth() == 1);
+        // A dragged value: each tick merges, follow-up edits fold into it.
+        let depth = doc.undo_depth();
+        for i in 0..3 {
+            doc.edit_merged("drag", 7, |e| e.info_mut().number = i.to_string());
+            let mark = doc.history_mark();
+            doc.edit("follow", |e| e.info_mut().client = format!("c{i}"));
+            assert!(doc.fold_since(mark));
+            assert_eq!((doc.undo_depth(), doc.undo_name()), (depth + 1, Some("drag")));
+        }
+        // Nothing recorded since: the merge goes on.
+        let mark = doc.history_mark();
+        assert!(!doc.fold_since(mark));
+        doc.edit_merged("drag", 7, |e| e.info_mut().number = "9".into());
+        assert_eq!(doc.undo_depth(), depth + 1);
+        // One undo takes back the drag and what followed it.
+        assert!(doc.undo());
+        assert_eq!((&doc.project.info.number, &doc.project.info.client), (&before.info.number, &before.info.client));
+        assert_eq!(doc.project.info.name, "a");
+        assert!(doc.undo());
+        assert_eq!(doc.project, before);
+    }
+
+    #[test]
+    fn the_journal_reports_net_element_changes() {
+        let mut doc = Document::new(Project::from_template());
+        assert_eq!(doc.take_journal(), None);
+        let kept = add_wall(&mut doc);
+        doc.start_journal();
+        let added = add_wall(&mut doc);
+        doc.edit("move", |e| e.element_mut(kept).unwrap().translate(DVec2::new(1.0, 0.0)));
+        let changes = doc.take_journal().unwrap();
+        assert_eq!((changes.added, changes.modified, changes.removed), (vec![added], vec![kept], vec![]));
+        assert!(!changes.other && doc.take_journal().is_none());
+        // Undone: the wall added is removed, the moved one back where it was.
+        doc.start_journal();
+        assert!(doc.undo() && doc.undo());
+        let changes = doc.take_journal().unwrap();
+        assert_eq!((changes.added, changes.modified, changes.removed), (vec![], vec![kept], vec![added]));
+        // Changes that cancel out, and changes to settings only.
+        doc.start_journal();
+        assert!(doc.redo() && doc.undo());
+        doc.edit("name", |e| e.info_mut().name = "x".into());
+        let changes = doc.take_journal().unwrap();
+        assert!(changes.added.is_empty() && changes.modified.is_empty() && changes.removed.is_empty());
+        assert!(changes.other && !changes.is_empty());
+        // Discarded steps cannot be redone.
+        let depth = doc.undo_depth();
+        add_wall(&mut doc);
+        doc.discard_since(depth);
+        assert_eq!(doc.undo_depth(), depth);
+        assert!(!doc.can_redo());
+        assert_eq!(doc.project.elements.len(), 1);
     }
 
     #[test]
@@ -1377,6 +1944,7 @@ mod tests {
                 phase_demolished: None,
                 design_option: None,
                 paints: Vec::new(),
+                plugin_data: Default::default(),
             })
         });
         doc.edit("delete", |e| e.remove_element(wall));
@@ -1415,6 +1983,7 @@ mod tests {
                     phase_demolished: None,
                     design_option: None,
                     paints: Vec::new(),
+                    plugin_data: Default::default(),
                 });
             }
             let selfie = ElementId(e.alloc_id());
@@ -1437,12 +2006,53 @@ mod tests {
                 phase_demolished: None,
                 design_option: None,
                 paints: Vec::new(),
+                plugin_data: Default::default(),
             });
             e.remove_element(selfie);
             (a, b)
         });
         doc.edit("delete", |e| e.remove_element(a));
         assert!(doc.project.element(a).is_none() && doc.project.element(b).is_none());
+    }
+
+    /// Deleting the roof a roof is joined to unjoins it in the same step;
+    /// undoing the delete brings the join back.
+    #[test]
+    fn deleting_a_joined_roof_unjoins_its_wings() {
+        let mut doc = Document::new(Project::from_template());
+        let add_roof = |doc: &mut Document, to: Option<ElementId>| {
+            doc.edit("roof", |e| {
+                let level = e.project().levels[0].id;
+                let type_id = e.project().default_type(Category::Roof).unwrap();
+                let id = ElementId(e.alloc_id());
+                let square = vec![DVec2::ZERO, DVec2::X, DVec2::ONE, DVec2::Y];
+                let mut roof = crate::Roof::new(square, 3.0, 0.0, crate::RoofShape::Hip { slope: 0.5 });
+                roof.join_to = to;
+                e.add_element(Element {
+                    id,
+                    level,
+                    type_id,
+                    mark: String::new(),
+                    comments: String::new(),
+                    uid: Default::default(),
+                    kind: ElementKind::Roof(roof),
+                    phase_created: Default::default(),
+                    phase_demolished: None,
+                    design_option: None,
+                    paints: Vec::new(),
+                    plugin_data: Default::default(),
+                })
+            })
+        };
+        let main = add_roof(&mut doc, None);
+        let wing = add_roof(&mut doc, Some(main));
+        assert_eq!(doc.project.roof_join_target(wing), Some(main));
+        let depth = doc.undo_depth();
+        doc.edit("delete", |e| e.remove_element(main));
+        assert_eq!(doc.undo_depth(), depth + 1);
+        assert_eq!(doc.project.roof_join_target(wing), None);
+        doc.undo();
+        assert_eq!(doc.project.roof_join_target(wing), Some(main));
     }
 
     #[test]
@@ -1485,5 +2095,37 @@ mod tests {
         doc.undo();
         assert_eq!(doc.project.material_users(old), users);
         assert!(doc.project.material("Carvalho").is_none());
+    }
+
+    #[test]
+    fn undo_steps_have_identities() {
+        let mut doc = Document::new(Project::from_template());
+        assert_eq!(doc.undo_top_id(), None);
+        doc.edit("a", |e| e.info_mut().name = "one".into());
+        let a = doc.undo_top_id();
+        assert!(a.is_some());
+        // Undone and redone, a step keeps its identity.
+        doc.undo();
+        assert_eq!(doc.undo_top_id(), None);
+        doc.redo();
+        assert_eq!(doc.undo_top_id(), a);
+        // An edit with no change records nothing.
+        doc.edit("none", |_| ());
+        assert_eq!(doc.undo_top_id(), a);
+        // A merged edit changes the step, and with it its identity.
+        doc.edit_merged("b", 7, |e| e.info_mut().name = "two".into());
+        let b = doc.undo_top_id();
+        assert_ne!(b, a);
+        doc.edit_merged("b", 7, |e| e.info_mut().name = "three".into());
+        assert_eq!(doc.undo_depth(), 2);
+        assert_ne!(doc.undo_top_id(), b);
+        // A step undone and replaced by another never has the same identity.
+        doc.undo();
+        doc.edit("c", |e| e.info_mut().name = "four".into());
+        assert!(doc.undo_top_id().is_some_and(|c| Some(c) != a && Some(c) != b));
+        // Squashing makes a new step.
+        let before = doc.undo_top_id();
+        assert!(doc.squash_since(0, "all"));
+        assert_ne!(doc.undo_top_id(), before);
     }
 }

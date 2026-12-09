@@ -5,11 +5,24 @@ use crate::guid::{encode, guid};
 use crate::schema::{ElementClass, TypeLayout, element_class};
 use crate::step::{Header, Id, StepWriter, Value, opt_str, reals};
 use cc_core::connection::ConnectionKind;
+use cc_core::sketch::{Sketch, SketchCurve};
 use cc_core::structural_profile::{ProfileMaterial, ProfileShape, SectionOutline};
-use cc_core::{Element, ElementId, ElementKind, ElementTypeId, LevelId, Project, RoofShape, TypeData, Uid};
+use cc_core::{
+    Element, ElementId, ElementKind, ElementTypeId, FoundationShape, LevelId, Project, RoofShape, TypeData, Uid,
+};
 use cc_geom::{FRAME_COLOR, ModelGeometry, WallGeom, opening_parts, polygon};
 use glam::{DVec2, DVec3};
 use std::collections::{BTreeMap, HashMap};
+
+/// The outline and the openings of a profile as loops of sketch curves.
+type CurveProfile = (Vec<SketchCurve>, Vec<Vec<SketchCurve>>);
+
+/// The curves of `sketch` when it has arcs or circles and still draws
+/// `outline` and `openings` (`None`: the points are written as they are).
+fn curve_profile(sketch: Option<&Sketch>, outline: &[DVec2], openings: &[Vec<DVec2>]) -> Option<CurveProfile> {
+    let sketch = sketch.filter(|s| s.is_curved() && s.makes(outline, openings))?;
+    sketch.curve_profile().ok()
+}
 
 /// Openings extend this far beyond each wall face so the boolean cut is clean.
 const OPENING_CLEARANCE: f64 = 0.05;
@@ -17,6 +30,9 @@ const OPENING_CLEARANCE: f64 = 0.05;
 /// Property set of a niche's opening element: its sizes, the face of the
 /// wall it is in and the volume it takes out.
 pub const NICHE_PSET: &str = "ConstructCAD_Niche";
+
+/// Property set of a wall opening's opening element: its width, height and sill.
+pub const WALL_OPENING_PSET: &str = "ConstructCAD_WallOpening";
 
 /// Names of a connection's parts (and of their types).
 const PLATE: &str = "Plate";
@@ -96,6 +112,106 @@ impl Frame {
 fn wall_local(g: &WallGeom, p: DVec2) -> DVec2 {
     let d = p - g.origin;
     DVec2::new(d.dot(g.dir), d.dot(g.normal))
+}
+
+/// A stretch of an attached wall's top (see [`WallGeom::top_profile`]):
+/// along the centerline from `u0` to `u1` it runs straight from `z0` to
+/// `z1` (absolute elevations), level across the wall. `bounded` when the
+/// plane through it, carried on along the wall, would cut the wall where
+/// its top runs lower than the body's elsewhere: its half space then
+/// stops at the stretch's ends.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TopCut {
+    u0: f64,
+    u1: f64,
+    z0: f64,
+    z1: f64,
+    bounded: bool,
+}
+
+impl TopCut {
+    fn slope(&self) -> f64 {
+        if self.u1 - self.u0 > 1e-12 { (self.z1 - self.z0) / (self.u1 - self.u0) } else { 0.0 }
+    }
+
+    /// The height of its line at `u`.
+    fn at(&self, u: f64) -> f64 {
+        self.z0 + self.slope() * (u - self.u0)
+    }
+}
+
+/// The stretches of an attached wall's top that cut its body (an extrusion
+/// from `base_z` to `top_z`, the highest point of its top): the segments
+/// of `top_profile` merged where one line runs on, less those that run at
+/// the body's top. Empty for a wall that is not attached (an elevation
+/// profile shapes its body instead; arc, spline and curtain walls keep their
+/// own tops), and for one whose top drops to its base, which the geometry
+/// keeps a sliver high.
+fn top_cuts(g: &WallGeom) -> Vec<TopCut> {
+    if g.top_profile.is_empty() || g.is_profiled() || g.is_curved() || g.curtain.is_some() {
+        return Vec::new();
+    }
+    let finite = g.top_profile.iter().all(|s| [s.0, s.1, s.2, s.3].iter().all(|v| v.is_finite()));
+    if !finite || g.top_profile.iter().any(|s| s.2.min(s.3) < g.base_z + 0.01) {
+        return Vec::new();
+    }
+    let mut merged: Vec<TopCut> = Vec::with_capacity(g.top_profile.len());
+    for &(u0, u1, z0, z1) in &g.top_profile {
+        if u1 - u0 < 1e-9 {
+            continue;
+        }
+        let next = TopCut { u0, u1, z0, z1, bounded: false };
+        match merged.last_mut() {
+            Some(m) if (m.u1 - u0).abs() < 1e-9 && (m.z1 - z0).abs() < 1e-9 && (m.at(u1) - z1).abs() < 1e-9 => {
+                (m.u1, m.z1) = (u1, z1);
+            }
+            _ => merged.push(next),
+        }
+    }
+    // The cuts make the top only where the segments cover the wall without a gap.
+    if merged.windows(2).any(|w| (w[0].u1 - w[1].u0).abs() > 1e-6) {
+        return Vec::new();
+    }
+    let top = g.top_z;
+    let mut cuts: Vec<TopCut> = merged.iter().copied().filter(|c| c.z0.min(c.z1) < top - 1e-9).collect();
+    // A line under the top elsewhere would cut it there too.
+    for c in &mut cuts {
+        c.bounded = merged.iter().any(|m| c.at(m.u0) < m.z0 - 1e-9 || c.at(m.u1) < m.z1 - 1e-9);
+    }
+    cuts
+}
+
+/// An attached wall's top over its centerline from 0 to its length, as
+/// stretches `(a, b, z at a, z at b)` (its first and last segments carried
+/// on to the ends, as the body is); empty when it is not attached.
+fn top_over_length(g: &WallGeom) -> Vec<(f64, f64, f64, f64)> {
+    if g.top_profile.is_empty() || g.is_profiled() || g.is_curved() {
+        return Vec::new();
+    }
+    let last = g.top_profile.len() - 1;
+    let mut out = Vec::with_capacity(g.top_profile.len());
+    for (i, &(u0, u1, z0, z1)) in g.top_profile.iter().enumerate() {
+        let cut = TopCut { u0, u1, z0, z1, bounded: false };
+        let a = if i == 0 { 0.0 } else { u0.max(0.0) };
+        let b = if i == last { g.length } else { u1.min(g.length) };
+        if b > a {
+            out.push((a, b, cut.at(a), cut.at(b)));
+        }
+    }
+    out
+}
+
+/// The area of an attached wall's face, from its base up to its top, and
+/// the height of its highest point over its base; `None` when it is not
+/// attached.
+fn top_face(g: &WallGeom) -> Option<(f64, f64)> {
+    let top = top_over_length(g);
+    if top.is_empty() {
+        return None;
+    }
+    let area: f64 = top.iter().map(|&(a, b, za, zb)| (b - a) * ((za + zb) * 0.5 - g.base_z)).sum();
+    let high = top.iter().map(|s| s.2.max(s.3)).fold(f64::MIN, f64::max);
+    Some((area.max(0.0), high - g.base_z))
 }
 
 struct Exporter<'a> {
@@ -406,20 +522,18 @@ impl<'a> Exporter<'a> {
         self.axis_ctx = sub(w, "Axis", "GRAPH_VIEW");
         let info = &self.project.info;
         let name = if info.name.is_empty() { "ConstructCraft" } else { info.name.as_str() };
+        // IFC's `Name` is the short identifier (the project number) and
+        // `LongName` the full name (#369); without a number, `Name` holds the
+        // name and `LongName` is left out.
+        let (short, long) = if info.number.trim().is_empty() {
+            (name.to_string(), Value::Null)
+        } else {
+            (info.number.clone(), Value::from(name))
+        };
         let gid = self.guid_of(self.project.info.uid, "project");
         self.w.add(
             "IFCPROJECT",
-            args![
-                gid,
-                Value::Null,
-                name,
-                Value::Null,
-                Value::Null,
-                opt_str(&info.number),
-                Value::Null,
-                vec![model],
-                units
-            ],
+            args![gid, Value::Null, short, Value::Null, Value::Null, long, Value::Null, vec![model], units],
         )
     }
 
@@ -607,6 +721,102 @@ impl<'a> Exporter<'a> {
         self.w.add("IFCEXTRUDEDAREASOLID", args![profile, position, dir, depth])
     }
 
+    /// The extrusion of a profile drawn with arcs or circles (in `position`
+    /// coordinates, which are the plan's), so other programs get its exact
+    /// area (#368): a lone circle as an `IfcCircleProfileDef` placed at its
+    /// center, else its outline and openings as curve loops (see
+    /// [`Self::curve_loop`]), with `voids` (shafts' cuts, clockwise) as polylines.
+    fn extrude_curves(
+        &mut self,
+        profile: &CurveProfile,
+        voids: &[Vec<DVec2>],
+        position: Id,
+        dir: Id,
+        depth: f64,
+    ) -> Id {
+        let (outline, openings) = profile;
+        let area = Value::Enum("AREA");
+        let solid = openings.is_empty() && voids.is_empty();
+        let def = match outline.as_slice() {
+            [SketchCurve::Circle { center, radius }] if solid => {
+                let location = self.point2(*center);
+                let position2 = self.w.add("IFCAXIS2PLACEMENT2D", args![location, Value::Null]);
+                self.w.add("IFCCIRCLEPROFILEDEF", args![area, Value::Null, position2, *radius])
+            }
+            _ if solid => {
+                let curve = self.curve_loop(outline, true);
+                self.w.add("IFCARBITRARYCLOSEDPROFILEDEF", args![area, Value::Null, curve])
+            }
+            _ => {
+                let curve = self.curve_loop(outline, true);
+                let mut inner: Vec<Id> = openings.iter().map(|o| self.curve_loop(o, false)).collect();
+                inner.extend(voids.iter().map(|v| self.polyline(v)));
+                self.w.add("IFCARBITRARYPROFILEDEFWITHVOIDS", args![area, Value::Null, curve, inner])
+            }
+        };
+        self.w.add("IFCEXTRUDEDAREASOLID", args![def, position, dir, depth])
+    }
+
+    /// A closed loop of sketch curves, in order end to end, as an
+    /// `IfcCompositeCurve`: straight runs as polylines, each arc as its
+    /// circle trimmed at its ends (the sense its turn), a whole circle as two
+    /// halves turning counter-clockwise when `ccw` (else clockwise), and
+    /// ellipses and splines as polylines of their points. The loop closes, so
+    /// every segment is continuous with the next.
+    fn curve_loop(&mut self, curves: &[SketchCurve], ccw: bool) -> Id {
+        let mut parts: Vec<Id> = Vec::new();
+        let mut run: Vec<DVec2> = Vec::new();
+        for curve in curves {
+            let arc = match *curve {
+                SketchCurve::Arc { a, b, bulge } => cc_core::arc::Arc::from_bulge(a, b, bulge).map(|arc| (arc, a, b)),
+                _ => None,
+            };
+            if let Some((arc, a, b)) = arc {
+                self.flush_run(&mut run, &mut parts);
+                let part = self.trimmed_circle(arc.center, arc.radius, a, b, arc.sweep > 0.0);
+                parts.push(part);
+                continue;
+            }
+            if let SketchCurve::Circle { center, radius } = *curve {
+                self.flush_run(&mut run, &mut parts);
+                let (east, west) = (center + DVec2::X * radius, center - DVec2::X * radius);
+                let first = self.trimmed_circle(center, radius, east, west, ccw);
+                let second = self.trimmed_circle(center, radius, west, east, ccw);
+                parts.extend([first, second]);
+                continue;
+            }
+            // Lines, flat arcs, ellipses and splines: points, the joint written once.
+            let pts = curve.points();
+            let skip = usize::from(!run.is_empty());
+            run.extend(pts.into_iter().skip(skip));
+        }
+        self.flush_run(&mut run, &mut parts);
+        let segments: Vec<Id> = parts
+            .into_iter()
+            .map(|part| self.w.add("IFCCOMPOSITECURVESEGMENT", args![Value::Enum("CONTINUOUS"), true, part]))
+            .collect();
+        self.w.add("IFCCOMPOSITECURVE", args![segments, false])
+    }
+
+    /// The points gathered in `run` as an open polyline part of a curve loop.
+    fn flush_run(&mut self, run: &mut Vec<DVec2>, parts: &mut Vec<Id>) {
+        let pts = std::mem::take(run);
+        if pts.len() >= 2 {
+            let ids: Vec<Id> = pts.iter().map(|&p| self.point2(p)).collect();
+            parts.push(self.w.add("IFCPOLYLINE", args![ids]));
+        }
+    }
+
+    /// The circle about `center` from `a` to `b`, counter-clockwise when
+    /// `ccw` (the circle's own sense), trimmed by those points.
+    fn trimmed_circle(&mut self, center: DVec2, radius: f64, a: DVec2, b: DVec2, ccw: bool) -> Id {
+        let location = self.point2(center);
+        let position = self.w.add("IFCAXIS2PLACEMENT2D", args![location, Value::Null]);
+        let circle = self.w.add("IFCCIRCLE", args![position, radius]);
+        let (a, b) = (self.point2(a), self.point2(b));
+        self.w.add("IFCTRIMMEDCURVE", args![circle, vec![a], vec![b], ccw, Value::Enum("CARTESIAN")])
+    }
+
     /// Axis-aligned box between `min` and `max`, as a rectangle extruded upwards.
     fn extrude_box(&mut self, min: DVec3, max: DVec3) -> Id {
         let center = DVec2::new(min.x + max.x, min.y + max.y) * 0.5;
@@ -616,6 +826,22 @@ impl<'a> Exporter<'a> {
         let profile = self.w.add("IFCRECTANGLEPROFILEDEF", args![Value::Enum("AREA"), Value::Null, position2, dx, dy]);
         let position = self.placement3(Frame::at(DVec3::new(0.0, 0.0, min.z)));
         self.w.add("IFCEXTRUDEDAREASOLID", args![profile, position, self.dir_z, max.z - min.z])
+    }
+
+    /// A box from `min` to `max` (as [`Self::extrude_box`]) whose rectangle
+    /// at `min.z` is extruded along `along` (any direction going up) to
+    /// the height `max.z`: a parallelepiped.
+    fn extrude_box_along(&mut self, min: DVec3, max: DVec3, along: DVec3) -> Id {
+        let center = DVec2::new(min.x + max.x, min.y + max.y) * 0.5;
+        let location = self.point2(center);
+        let position2 = self.w.add("IFCAXIS2PLACEMENT2D", args![location, Value::Null]);
+        let (dx, dy) = (max.x - min.x, max.y - min.y);
+        let profile = self.w.add("IFCRECTANGLEPROFILEDEF", args![Value::Enum("AREA"), Value::Null, position2, dx, dy]);
+        let position = self.placement3(Frame::at(DVec3::new(0.0, 0.0, min.z)));
+        let up = along.z.max(1e-9);
+        let direction = self.direction(along / up);
+        let depth = (max.z - min.z) * (along / up).length();
+        self.w.add("IFCEXTRUDEDAREASOLID", args![profile, position, direction, depth])
     }
 
     /// Surface style named after `name` with the given shading color.
@@ -693,6 +919,12 @@ impl<'a> Exporter<'a> {
             let position = self.w.add("IFCAXIS2PLACEMENT2D", args![self.origin2, direction]);
             let args = [area, Value::from(name), Value::Ref(position)].into_iter().chain(values).collect();
             return self.w.add(entity, args);
+        }
+        // An annular sector keeps its arcs, so it comes back as one.
+        let sector = shape.and_then(|s| sector_curves(s, rotation_deg, mirror));
+        if let Some(curves) = sector.filter(|c| on_outline(c, outline)) {
+            let curve = self.curve_loop(&curves, true);
+            return self.w.add("IFCARBITRARYCLOSEDPROFILEDEF", args![area, name, curve]);
         }
         let curve = self.polyline(&outline.outer);
         if outline.holes.is_empty() {
@@ -1070,17 +1302,31 @@ impl<'a> Exporter<'a> {
                     let frame = Frame::at(DVec3::new(0.0, 0.0, g.z_range.0 - level_z));
                     let position = self.placement3(frame);
                     let depth = g.z_range.1 - g.z_range.0;
-                    // A haunched strip: its section swept along it, as a closed shell.
-                    let shell = g.body().map(|body| {
-                        let mut s = cc_geom::Solid::new(e.id, e.category(), [0; 3]);
-                        body.add_to(&mut s);
-                        self.faceted_brep(&s.faces, level_z)
-                    });
-                    let brep = shell.is_some();
-                    let item = match (shell, &g.arc) {
-                        (Some(shell), _) => shell,
+                    // A haunched strip: its section revolved or extruded when its ends are
+                    // square (#435), else swept along it as a closed shell.
+                    let swept = g.body().and_then(|body| self.strip_sweep(body, level_z));
+                    let shell = match swept {
+                        Some(item) => Some(item),
+                        None => g.body().map(|body| {
+                            let mut s = cc_geom::Solid::new(e.id, e.category(), [0; 3]);
+                            body.add_to(&mut s);
+                            self.faceted_brep(&s.faces, level_z)
+                        }),
+                    };
+                    let brep = shell.is_some() && swept.is_none();
+                    // A slab drawn with arcs or circles: its curves (#368).
+                    let curves = match &e.kind {
+                        ElementKind::Foundation(f) => match &f.shape {
+                            FoundationShape::Slab { boundary } => curve_profile(f.sketch.as_ref(), boundary, &[]),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    let item = match (shell, &g.arc, &curves) {
+                        (None, None, Some(curves)) => self.extrude_curves(curves, &[], position, self.dir_z, depth),
+                        (Some(shell), ..) => shell,
                         // An arc strip: its outline of arcs and lines extruded.
-                        (None, Some(a)) => {
+                        (None, Some(a), _) => {
                             let (h, l, r) = (a.half, a.left, a.right);
                             let profile = self.arc_band_profile([
                                 a.world(r.0, -h),
@@ -1092,7 +1338,7 @@ impl<'a> Exporter<'a> {
                             ]);
                             self.w.add("IFCEXTRUDEDAREASOLID", args![profile, position, self.dir_z, depth])
                         }
-                        (None, None) => match g.cap.as_ref().and_then(|c| self.cap_item(c, position, depth)) {
+                        (None, None, None) => match g.cap.as_ref().and_then(|c| self.cap_item(c, position, depth)) {
                             // A round or ring pile cap: its true circles extruded.
                             Some(item) => item,
                             None => self.extrude_polygon(&g.footprint, position, self.dir_z, depth),
@@ -1405,11 +1651,18 @@ impl<'a> Exporter<'a> {
                     | cc_core::RebarLayout::SlabRing { .. }
                     | cc_core::RebarLayout::SlabRadial { .. }
                     | cc_core::RebarLayout::StripTransverse { .. }
-                    | cc_core::RebarLayout::StripLongitudinal { .. } => ("MAIN", &[][..]),
-                    cc_core::RebarLayout::Sides { .. } | cc_core::RebarLayout::SlabTrim { .. } => ("EDGE", &[][..]),
+                    | cc_core::RebarLayout::StripLongitudinal { .. }
+                    | cc_core::RebarLayout::CapBottom { .. }
+                    | cc_core::RebarLayout::CapTop { .. }
+                    | cc_core::RebarLayout::PileLongitudinal { .. } => ("MAIN", &[][..]),
+                    cc_core::RebarLayout::Sides { .. }
+                    | cc_core::RebarLayout::SlabTrim { .. }
+                    | cc_core::RebarLayout::CapSides { .. } => ("EDGE", &[][..]),
                     cc_core::RebarLayout::Stirrups { .. }
                     | cc_core::RebarLayout::Ties { .. }
-                    | cc_core::RebarLayout::WallTies { .. } => ("LIGATURE", &[][..]),
+                    | cc_core::RebarLayout::WallTies { .. }
+                    | cc_core::RebarLayout::PileSpiral { .. }
+                    | cc_core::RebarLayout::PileTies { .. } => ("LIGATURE", &[][..]),
                 },
                 ElementKind::ShapedRebar(r) => ("NOTDEFINED", &r.properties[..]),
                 _ => continue,
@@ -1471,6 +1724,16 @@ impl<'a> Exporter<'a> {
             }
             if !set.grade.is_empty() {
                 props.push(("Grade", label(&set.grade)));
+            }
+            // A set laid out in a host: the host and the layout, for importers to
+            // lay the set out again in the host they import (#368).
+            if let ElementKind::Rebar(r) = &e.kind
+                && let Some(host) = project.element(r.host)
+                && let Value::Str(guid) = self.guid_of(host.uid, &format!("element-{}", host.id))
+            {
+                let layout = cc_core::Rebar { partition: String::new(), bar_mark: None, ..r.clone() };
+                props.push(("Host", label(&guid)));
+                props.push(("Layout", Value::Typed("IFCTEXT", Box::new(cc_core::curtain::to_text(&layout).into()))));
             }
             if !props.is_empty() {
                 self.property_set(&format!("rebar-{}", e.id.0), REBAR_PSET, vec![product], props);
@@ -1846,21 +2109,87 @@ impl<'a> Exporter<'a> {
         let n = Value::Null;
         let mut written = Vec::new();
         let mut typed: BTreeMap<(&'static str, &'static str), Vec<Id>> = BTreeMap::new();
+        let project = self.project;
+        // Catalog fittings: one type per series row (its name and kind).
+        let mut rows: BTreeMap<(cc_core::PipeSeriesId, usize), (String, &'static str, Vec<Id>)> = BTreeMap::new();
         for (i, f) in geom.mep.fittings.iter().enumerate() {
             let Some(storey) = self.storey_placement(f.level) else { continue };
             let level_z = self.project.level_elevation(f.level);
+            if let Some(m) = f.catalog.as_ref().filter(|m| !m.pieces.is_empty())
+                && let Some(series) = project.pipe_series.get(&m.series)
+            {
+                for (k, piece) in m.pieces.iter().enumerate() {
+                    let Some(row) = series.fittings.get(piece.row) else { continue };
+                    let items: Vec<Id> = piece
+                        .bodies
+                        .iter()
+                        .filter_map(|b| {
+                            let dir = (b.b - b.a).try_normalize()?;
+                            let depth = b.a.distance(b.b);
+                            let frame = Frame { origin: b.a - piece.at, x: dir.any_orthonormal_vector(), z: dir };
+                            let position = self.placement3(frame);
+                            let profile = self.w.add(
+                                "IFCCIRCLEPROFILEDEF",
+                                args![Value::Enum("AREA"), Value::Null, Value::Null, b.radius],
+                            );
+                            (b.radius > 0.0 && depth > 1e-9).then(|| {
+                                self.w.add("IFCEXTRUDEDAREASOLID", args![profile, position, self.dir_z, depth])
+                            })
+                        })
+                        .collect();
+                    if items.is_empty() {
+                        continue;
+                    }
+                    let color = f.system.and_then(|s| self.project.system(s)).map_or([128, 128, 128], |s| s.color());
+                    let style_name =
+                        f.system.and_then(|s| self.project.system(s)).map_or("Generic", |s| s.name.as_str());
+                    let style = self.style(&format!("system {style_name}"), color, 0.0);
+                    for &item in &items {
+                        self.styled(item, style);
+                    }
+                    let shape = self.shape(items, None);
+                    let at = piece.at;
+                    let placement =
+                        self.local_placement(Some(storey), Frame::at(DVec3::new(at.x, at.y, at.z - level_z)));
+                    let name = cc_geom::fitting_catalog::fitting_name(
+                        cc_geom::fitting_catalog::english_word(row.kind),
+                        row,
+                        series,
+                    );
+                    let kind = pipe_fitting_type(row.kind);
+                    let gid = self.guid(&format!("fitting-{i}-{}-{k}", f.node));
+                    let product = self.w.add(
+                        "IFCPIPEFITTING",
+                        args![
+                            gid,
+                            n.clone(),
+                            name.as_str(),
+                            n.clone(),
+                            n.clone(),
+                            placement,
+                            shape,
+                            n.clone(),
+                            Value::Enum(kind)
+                        ],
+                    );
+                    rows.entry((m.series, piece.row)).or_insert_with(|| (name, kind, Vec::new())).2.push(product);
+                    self.contained.entry(f.level).or_default().push(product);
+                    written.push((f.system, product));
+                }
+                continue;
+            }
             let pipe = f.category == cc_core::Category::Pipe;
             let conductor = f.category == cc_core::Category::LightningConductor;
             let (entity, kind, name) = match (pipe, f.kind) {
                 // Lightning conductors meet in clamps: connectors, junctions where they branch.
-                (_, K::Tee | K::Cross) if conductor => ("IFCCABLEFITTING", "JUNCTION", "Junction"),
+                (_, K::Tee | K::Wye | K::Cross) if conductor => ("IFCCABLEFITTING", "JUNCTION", "Junction"),
                 _ if conductor => ("IFCCABLEFITTING", "CONNECTOR", "Connector"),
                 (true, K::Elbow { .. }) => ("IFCPIPEFITTING", "BEND", "Elbow"),
-                (true, K::Tee | K::Cross) => ("IFCPIPEFITTING", "JUNCTION", "Junction"),
+                (true, K::Tee | K::Wye | K::Cross) => ("IFCPIPEFITTING", "JUNCTION", "Junction"),
                 (true, K::Coupling) => ("IFCPIPEFITTING", "CONNECTOR", "Coupling"),
                 (true, K::Reducer) => ("IFCPIPEFITTING", "TRANSITION", "Reducer"),
                 (false, K::Elbow { .. }) => ("IFCCABLECARRIERFITTING", "BEND", "Bend"),
-                (false, K::Tee) => ("IFCCABLECARRIERFITTING", "TEE", "Tee"),
+                (false, K::Tee | K::Wye) => ("IFCCABLECARRIERFITTING", "TEE", "Tee"),
                 (false, K::Cross) => ("IFCCABLECARRIERFITTING", "CROSS", "Cross"),
                 (false, K::Reducer) => ("IFCCABLECARRIERFITTING", "REDUCER", "Reducer"),
                 (false, K::Coupling) => ("IFCCABLECARRIERFITTING", "NOTDEFINED", "Coupling"),
@@ -1933,6 +2262,26 @@ impl<'a> Exporter<'a> {
                 ],
             );
             let gid = self.guid(&format!("fitting-deftype-{entity}-{kind}"));
+            self.w.add("IFCRELDEFINESBYTYPE", args![gid, n.clone(), n.clone(), n.clone(), objects, ty]);
+        }
+        for ((series, row), (name, kind, objects)) in rows {
+            let gid = self.guid(&format!("fitting-row-type-{}-{row}", series.0));
+            let ty = self.w.add(
+                "IFCPIPEFITTINGTYPE",
+                args![
+                    gid,
+                    n.clone(),
+                    name.as_str(),
+                    n.clone(),
+                    n.clone(),
+                    n.clone(),
+                    n.clone(),
+                    n.clone(),
+                    n.clone(),
+                    Value::Enum(kind)
+                ],
+            );
+            let gid = self.guid(&format!("fitting-row-deftype-{}-{row}", series.0));
             self.w.add("IFCRELDEFINESBYTYPE", args![gid, n.clone(), n.clone(), n.clone(), objects, ty]);
         }
         written
@@ -2054,6 +2403,20 @@ impl<'a> Exporter<'a> {
         let description = opt_str(&ty.info.description);
         let mut base =
             args![gid, n.clone(), ty.name.as_str(), description, n.clone(), n.clone(), n.clone(), n.clone(), n.clone()];
+        // A wall type whose layers have extents of their own carries them in its property
+        // sets ([`WALL_LAYERS_PSET`]), so files of this program round-trip.
+        if let TypeData::Wall { layers, curtain: None, .. } = &ty.data
+            && cc_core::layer_extent::any(layers)
+            && let Some(slot) = base.get_mut(5)
+        {
+            let extents: Vec<cc_core::layer_extent::Extent> =
+                layers.iter().map(cc_core::layer_extent::Extent::of).collect();
+            let text = Value::Typed("IFCTEXT", Box::new(cc_core::curtain::to_text(&extents).into()));
+            let prop = self.w.add("IFCPROPERTYSINGLEVALUE", args!["Extents", n.clone(), text, n.clone()]);
+            let gid = self.guid(&format!("pset-wall-layers-type-{type_id}"));
+            let set = self.w.add("IFCPROPERTYSET", args![gid, n.clone(), WALL_LAYERS_PSET, n.clone(), vec![prop]]);
+            *slot = Value::List(vec![Value::Ref(set)]);
+        }
         let (entity, extra): (&str, Vec<Value>) = match ty.data {
             // Rooms, grids, dimensions, texts, detail lines, regions, level marks,
             // imported drawings, masses, shafts, steel buildings, trusses and pads have no IFC type object.
@@ -2063,12 +2426,15 @@ impl<'a> Exporter<'a> {
             | TypeData::Text { .. }
             | TypeData::LevelMark { .. }
             | TypeData::BarTag { .. }
+            | TypeData::Tag { .. }
+            | TypeData::ViewMark { .. }
             | TypeData::CadImport {}
             | TypeData::DetailLine {}
             | TypeData::FilledRegion { .. }
             | TypeData::MaskingRegion {}
             | TypeData::Mass { .. }
             | TypeData::Shaft {}
+            | TypeData::InteriorMarker {}
             | TypeData::SteelBuilding {}
             | TypeData::Truss {}
             | TypeData::Bracing {}
@@ -2208,6 +2574,37 @@ impl<'a> Exporter<'a> {
                 ("IFCWINDOWTYPE", args![Value::Enum("WINDOW"), Value::Enum("SINGLE_PANEL"), Value::Null, Value::Null])
             }
         };
+        // A size of a pipe series carries the series and the size ([`PIPE_SERIES_PSET`]); a
+        // type object holds its property sets itself.
+        let project = self.project;
+        if let Some((series, row)) = project.pipe_row(&ty.data) {
+            let label = |s: &str| Value::Typed("IFCLABEL", Box::new(s.into()));
+            let length = |v: f64| Value::Typed("IFCPOSITIVELENGTHMEASURE", Box::new(Value::Real(v)));
+            let mut props = vec![("Code", label(&series.code)), ("Size", label(&row.size))];
+            if !series.standard.is_empty() {
+                props.push(("Standard", label(&series.standard)));
+            }
+            props.extend([
+                ("OutsideDiameter", length(row.de)),
+                ("InsideDiameter", length(row.di)),
+                ("WallThickness", length(row.e)),
+            ]);
+            if !series.pressure.is_empty() {
+                props.push(("Pressure", label(&series.pressure)));
+            }
+            let props: Vec<Id> = props
+                .into_iter()
+                .map(|(name, value)| self.w.add("IFCPROPERTYSINGLEVALUE", args![name, n.clone(), value, n.clone()]))
+                .collect();
+            let gid = self.guid(&format!("pset-pipe-series-{type_id}"));
+            let set = self.w.add("IFCPROPERTYSET", args![gid, n.clone(), PIPE_SERIES_PSET, n.clone(), props]);
+            if let Some(slot) = base.get_mut(5) {
+                match slot {
+                    Value::List(sets) => sets.push(Value::Ref(set)),
+                    other => *other = Value::List(vec![Value::Ref(set)]),
+                }
+            }
+        }
         let id = self.w.add(entity, base.into_iter().chain(extra).collect());
         self.types.insert(type_id, id);
         let info = &ty.info;
@@ -2304,6 +2701,66 @@ impl<'a> Exporter<'a> {
         self.storeys.get(&level).map(|s| s.1)
     }
 
+    /// `body` (in a wall's placement) cut by the vertical plane through the
+    /// plan points `left` and `right` of a mitered end, keeping the side away
+    /// from `outward` along the wall (-1 at its start, 1 at its end).
+    fn clip_end(&mut self, body: Id, left: DVec2, right: DVec2, outward: f64) -> Id {
+        let along = (left - right).try_normalize().unwrap_or(DVec2::Y);
+        let mut normal = along.perp();
+        if normal.x * outward < 0.0 {
+            normal = -normal;
+        }
+        let plane = self.placement3(Frame { origin: right.extend(0.0), x: along.extend(0.0), z: normal.extend(0.0) });
+        let surface = self.w.add("IFCPLANE", args![plane]);
+        // Its material on the side the normal points to: outside the wall.
+        let half = self.w.add("IFCHALFSPACESOLID", args![surface, false]);
+        self.w.add("IFCBOOLEANCLIPPINGRESULT", args![Value::Enum("DIFFERENCE"), body, half])
+    }
+
+    /// The half spaces that cut an attached wall's body down to its top
+    /// (see [`top_cuts`]), in the wall's placement: a plane through each
+    /// stretch of the top, level across the wall, its material above; one
+    /// that would cut the wall elsewhere too is bounded to its stretch.
+    fn top_half_spaces(&mut self, g: &WallGeom) -> Vec<Id> {
+        let cuts = top_cuts(g);
+        // Where the top starts and ends (a mitered end's far corner).
+        let (first, last) = match (g.top_profile.first(), g.top_profile.last()) {
+            (Some(a), Some(b)) if !cuts.is_empty() => (a.0, b.1),
+            _ => return Vec::new(),
+        };
+        let mut out = Vec::with_capacity(cuts.len());
+        for cut in cuts {
+            let slope = cut.slope();
+            let along = DVec3::new(1.0, 0.0, slope).normalize();
+            let up = DVec3::new(-slope, 0.0, 1.0).normalize();
+            let frame = Frame { origin: DVec3::new(cut.u0, 0.0, cut.z0 - g.base_z), x: along, z: up };
+            let plane = self.placement3(frame);
+            let surface = self.w.add("IFCPLANE", args![plane]);
+            // Its material on the side the normal points to: above the top.
+            let half = if cut.bounded {
+                // Past the wall's ends and faces, so nothing is left at its edges.
+                let reach = g.half + 1.0;
+                let lo = if cut.u0 <= first + 1e-9 { cut.u0 - reach } else { cut.u0 };
+                let hi = if cut.u1 >= last - 1e-9 { cut.u1 + reach } else { cut.u1 };
+                let rect =
+                    [DVec2::new(lo, -reach), DVec2::new(hi, -reach), DVec2::new(hi, reach), DVec2::new(lo, reach)];
+                let boundary = self.polyline(&rect);
+                self.w.add("IFCPOLYGONALBOUNDEDHALFSPACE", args![surface, false, self.identity, boundary])
+            } else {
+                self.w.add("IFCHALFSPACESOLID", args![surface, false])
+            };
+            out.push(half);
+        }
+        out
+    }
+
+    /// `body` less each of the half spaces `cuts`, nested.
+    fn clip_by(&mut self, body: Id, cuts: &[Id]) -> Id {
+        cuts.iter().fold(body, |body, &half| {
+            self.w.add("IFCBOOLEANCLIPPINGRESULT", args![Value::Enum("DIFFERENCE"), body, half])
+        })
+    }
+
     fn write_wall(&mut self, id: ElementId) {
         let project = self.project;
         let Some(e) = project.element(id) else { return };
@@ -2320,9 +2777,88 @@ impl<'a> Exporter<'a> {
             self.write_curtain_wall(e, wall, g, c, placement, storey, level_z);
             return;
         }
+        // A spline wall: no sweep describes it, so its body is a closed shell of facets (its
+        // chords, both ends capped) in the storey's frame, with no axis; its layers are its
+        // type's material layer set. So is a slanted wall's: its upright body sheared, the
+        // openings already through it.
+        if g.spline.is_some() || g.slant != 0.0 {
+            let placement = self.local_placement(Some(storey), Frame::at(DVec3::ZERO));
+            let mut closed = g.clone();
+            closed.start_joined = false;
+            closed.end_joined = false;
+            closed.face_gaps.clear();
+            // Each face wound counter-clockwise seen from outside, as a shell's faces are.
+            let mut faces = closed.to_solid([0; 3]).faces;
+            for f in &mut faces {
+                let around = (0..f.verts.len())
+                    .fold(DVec3::ZERO, |sum, i| sum + f.verts[i].cross(f.verts[(i + 1) % f.verts.len()]));
+                if around.dot(f.normal) < 0.0 {
+                    f.verts.reverse();
+                }
+            }
+            let body = self.faceted_brep(&faces, level_z);
+            if let Some(ty) = project.element_type(e.type_id) {
+                let style = self.material_style(ty.main_material());
+                self.styled(body, style);
+            }
+            let shape = self.shape_of_type(vec![body], None, "Brep");
+            let mut attrs = self.element_args(e, placement, shape);
+            attrs.push(Value::Enum("NOTDEFINED"));
+            let product = self.w.add("IFCWALL", attrs);
+            self.products.insert(e.id, product);
+            self.register(e, product);
+            self.write_wall_rest(e, wall, g, placement, product);
+            return;
+        }
 
+        // Swept solids, or clipped where a profiled wall meets another in a mitered end or
+        // where an attached wall's top follows what it is attached to.
+        let mut kind = "SweptSolid";
+        let top = self.top_half_spaces(g);
+        if !top.is_empty() {
+            kind = "Clipping";
+        }
+        // Layers with extents of their own: one item per layer, each in its material.
+        let layered = if g.is_banded() { self.layer_bodies(g, &top, &mut kind) } else { Vec::new() };
+        let (bodies, axis) = if !layered.is_empty() {
+            (layered, self.wall_axis(g))
+        } else {
+            let (body, axis) = self.wall_body(e, g, &top, &mut kind);
+            (vec![body], axis)
+        };
+        let shape = self.shape_of_type(bodies, Some(axis), kind);
+        let mut attrs = self.element_args(e, placement, shape);
+        attrs.push(Value::Enum("STANDARD"));
+        let product = self.w.add("IFCWALL", attrs);
+        self.products.insert(e.id, product);
+        self.register(e, product);
+        self.write_wall_rest(e, wall, g, placement, product);
+    }
+
+    /// The body of a wall whose layers span it whole, in its main
+    /// material, and its axis; cut by the half spaces `top` (an attached
+    /// wall's, see [`Self::top_half_spaces`]).
+    fn wall_body(&mut self, e: &Element, g: &WallGeom, top: &[Id], kind: &mut &'static str) -> (Id, Id) {
+        let project = self.project;
         let h = g.half;
-        let (body, axis) = if let Some(arc) = g.arc {
+        // A wall with an elevation profile: the outline swept across the wall, clipped at mitered ends.
+        let (body, axis) = if let Some(outline) = g.profile_outline().filter(|_| g.arc.is_none()) {
+            let pts: Vec<DVec2> = outline.iter().map(|p| DVec2::new(p.x, p.y - g.base_z)).collect();
+            // The outline's plane is the wall's axis plane (x along the wall, y up), swept from its left face to its right.
+            let position = self.placement3(Frame { origin: DVec3::new(0.0, h, 0.0), x: DVec3::X, z: -DVec3::Y });
+            let mut body = self.extrude_polygon(&pts, position, self.dir_z, 2.0 * h);
+            let (u0, u1) = (pts.first().map_or(0.0, |p| p.x), pts.iter().map(|p| p.x).fold(f64::MIN, f64::max));
+            for ((ul, ur), end, outward) in [(g.start_ext, u0, -1.0), (g.end_ext, u1, 1.0)] {
+                if (ul - end).abs() < 1e-9 && (ur - end).abs() < 1e-9 {
+                    continue;
+                }
+                body = self.clip_end(body, DVec2::new(ul, h), DVec2::new(ur, -h), outward);
+                *kind = "Clipping";
+            }
+            let axis_start = self.origin2;
+            let axis_end = self.point2(DVec2::new(g.length, 0.0));
+            (body, self.w.add("IFCPOLYLINE", args![vec![axis_start, axis_end]]))
+        } else if let Some(arc) = g.arc {
             // An arc wall: its outline of arcs and lines extruded, its axis a trimmed circle.
             let left = (g.start_ext.0, g.end_ext.0);
             let right = (g.start_ext.1, g.end_ext.1);
@@ -2339,30 +2875,132 @@ impl<'a> Exporter<'a> {
                 .add("IFCTRIMMEDCURVE", args![circle, vec![self.origin2], vec![end], sense, Value::Enum("CARTESIAN")]);
             (body, axis)
         } else {
-            let profile = [
-                DVec2::new(g.start_ext.1, -h),
-                DVec2::new(g.end_ext.1, -h),
-                DVec2::new(g.end_ext.0, h),
-                DVec2::new(g.start_ext.0, h),
-            ];
+            // With the tip an end carries at a junction of walls, in outline order.
+            let mut profile = vec![DVec2::new(g.start_ext.1, -h), DVec2::new(g.end_ext.1, -h)];
+            profile.extend(&g.end_tip);
+            profile.extend([DVec2::new(g.end_ext.0, h), DVec2::new(g.start_ext.0, h)]);
+            profile.extend(&g.start_tip);
             let body = self.extrude_polygon(&profile, self.identity, self.dir_z, g.top_z - g.base_z);
             let axis_start = self.origin2;
             let axis_end = self.point2(DVec2::new(g.length, 0.0));
             (body, self.w.add("IFCPOLYLINE", args![vec![axis_start, axis_end]]))
         };
+        let body = self.clip_by(body, top);
         if let Some(ty) = project.element_type(e.type_id) {
             let style = self.material_style(ty.main_material());
             self.styled(body, style);
         }
-        let shape = self.shape(vec![body], Some(axis));
-        let mut attrs = self.element_args(e, placement, shape);
-        attrs.push(Value::Enum("STANDARD"));
-        let product = self.w.add("IFCWALL", attrs);
-        self.products.insert(e.id, product);
-        self.register(e, product);
+        (body, axis)
+    }
 
-        // Layers are listed from the left face (+Y) towards the right.
-        self.layer_usage(e.type_id, product, "AXIS2", h);
+    /// A wall's axis: its body centerline from its start, a polyline or a trimmed circle.
+    fn wall_axis(&mut self, g: &WallGeom) -> Id {
+        match g.arc {
+            Some(arc) => {
+                let center = self.point2(wall_local(g, arc.center));
+                let position = self.w.add("IFCAXIS2PLACEMENT2D", args![center, Value::Null]);
+                let circle = self.w.add("IFCCIRCLE", args![position, arc.radius]);
+                let end = self.point2(wall_local(g, g.world(g.length, 0.0)));
+                let sense = arc.sweep >= 0.0;
+                let args = args![circle, vec![self.origin2], vec![end], sense, Value::Enum("CARTESIAN")];
+                self.w.add("IFCTRIMMEDCURVE", args)
+            }
+            None => {
+                let axis_start = self.origin2;
+                let axis_end = self.point2(DVec2::new(g.length, 0.0));
+                self.w.add("IFCPOLYLINE", args![vec![axis_start, axis_end]])
+            }
+        }
+    }
+
+    /// The body of a wall whose layers have extents of their own (see
+    /// `cc_core::layer_extent`): one item per layer, in the layer's material.
+    /// With an elevation profile, each stretch where the layer stands is its
+    /// outline in the wall's elevation plane swept across the layer and
+    /// clipped at mitered ends it reaches (a clipped body has every item
+    /// clipped, as its representation type asks: the others at an end they do
+    /// not reach, which leaves them whole); otherwise the layer's strip of the
+    /// footprint extruded from its bottom to its top, cut by the half spaces
+    /// `top` of an attached wall (every item, the body being clipped).
+    /// Openings stay voids.
+    fn layer_bodies(&mut self, g: &WallGeom, top: &[Id], kind: &mut &'static str) -> Vec<Id> {
+        let h = g.half;
+        let last = g.layers.len().saturating_sub(1);
+        let across = |(ul, ur): (f64, f64), v: f64| if h > 1e-12 { ur + (ul - ur) * (v + h) / (2.0 * h) } else { ul };
+        // Each item, whether it is clipped, and its material.
+        let mut items: Vec<(Id, bool, String)> = Vec::new();
+        for (k, (v_from, v_to, material)) in g.layers.clone().into_iter().enumerate() {
+            let v_hi = if k == 0 { h } else { v_from };
+            let v_lo = if k == last { -h } else { v_to };
+            let Some(extent) = g.layer_extents.get(k).copied().filter(|_| v_hi - v_lo > 1e-9) else { continue };
+            if g.is_profiled() && g.arc.is_none() {
+                for outline in g.layer_outlines(k) {
+                    let pts: Vec<DVec2> = outline.iter().map(|p| DVec2::new(p.x, p.y - g.base_z)).collect();
+                    let frame = Frame { origin: DVec3::new(0.0, v_hi, 0.0), x: DVec3::X, z: -DVec3::Y };
+                    let position = self.placement3(frame);
+                    let mut body = self.extrude_polygon(&pts, position, self.dir_z, v_hi - v_lo);
+                    let (u0, u1) = pts.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(p.x), hi.max(p.x)));
+                    // A mitered end the outline reaches cuts it.
+                    let mut clipped = false;
+                    for ((ul, ur), end, outward) in [(g.start_ext, u0, -1.0), (g.end_ext, u1, 1.0)] {
+                        let (lo, hi) = (ul.min(ur), ul.max(ur));
+                        let reaches = if outward < 0.0 { end <= hi + 1e-9 } else { end >= lo - 1e-9 };
+                        if hi - lo < 1e-9 || !reaches {
+                            continue;
+                        }
+                        body = self.clip_end(body, DVec2::new(ul, h), DVec2::new(ur, -h), outward);
+                        clipped = true;
+                    }
+                    items.push((body, clipped, material.clone()));
+                }
+            } else if let Some((z0, z1)) = extent.range(g.base_z, g.top_z) {
+                let dz = z0 - g.base_z;
+                let position =
+                    if dz.abs() < 1e-12 { self.identity } else { self.placement3(Frame::at(DVec3::new(0.0, 0.0, dz))) };
+                let body = if g.arc.is_some() {
+                    let left = (across(g.start_ext, v_hi), across(g.end_ext, v_hi));
+                    let right = (across(g.start_ext, v_lo), across(g.end_ext, v_lo));
+                    let profile = self.wall_outline_profile(g, left, right, (v_hi, v_lo));
+                    self.w.add("IFCEXTRUDEDAREASOLID", args![profile, position, self.dir_z, z1 - z0])
+                } else {
+                    let strip = [
+                        DVec2::new(across(g.start_ext, v_lo), v_lo),
+                        DVec2::new(across(g.end_ext, v_lo), v_lo),
+                        DVec2::new(across(g.end_ext, v_hi), v_hi),
+                        DVec2::new(across(g.start_ext, v_hi), v_hi),
+                    ];
+                    self.extrude_polygon(&strip, position, self.dir_z, z1 - z0)
+                };
+                items.push((body, false, material));
+            }
+        }
+        // Where one item is clipped, all are: the others at a mitered end, beyond which they lie.
+        let mitered = [(g.start_ext, -1.0), (g.end_ext, 1.0)].into_iter().find(|((ul, ur), _)| (ul - ur).abs() > 1e-9);
+        if let (true, Some(((ul, ur), outward))) = (items.iter().any(|i| i.1), mitered) {
+            *kind = "Clipping";
+            for item in items.iter_mut().filter(|i| !i.1) {
+                item.0 = self.clip_end(item.0, DVec2::new(ul, h), DVec2::new(ur, -h), outward);
+            }
+        }
+        let mut out = Vec::with_capacity(items.len());
+        for (body, _, material) in items {
+            let body = self.clip_by(body, top);
+            let style = self.material_style(&material);
+            self.styled(body, style);
+            out.push(body);
+        }
+        out
+    }
+
+    /// What follows a wall's body: its layer set, property sets, quantities, openings and recesses.
+    fn write_wall_rest(&mut self, e: &Element, wall: &cc_core::Wall, g: &WallGeom, placement: Id, product: Id) {
+        let project = self.project;
+        let h = g.half;
+        // Layers are listed from the left face (+Y) towards the right (a spline wall has no
+        // axis to place them from: its type's layer set stands for it).
+        if g.spline.is_none() && g.slant == 0.0 {
+            self.layer_usage(e.type_id, product, "AXIS2", h);
+        }
 
         let ty = project.element_type(e.type_id);
         let mut props = vec![
@@ -2383,18 +3021,45 @@ impl<'a> Exporter<'a> {
         let thickness = 2.0 * h;
         let height = project.wall_height(e, wall);
         let length = project.wall_length(e, wall);
+        // A profiled wall's face is its profile's, and its height its highest point over its lowest.
+        let profile = wall.profile.as_ref().filter(|_| g.is_profiled());
+        // An attached wall's face runs up to its top, and its height is its highest point's.
+        let (gross, full_height) = match (profile, top_face(g)) {
+            (Some(p), _) => (p.area(), p.z_range().1 - p.z_range().0),
+            (None, Some(face)) => face,
+            (None, None) => (length * height, height),
+        };
+        // A slanted wall's faces are longer up their slope.
+        let factor = wall.slant_area_factor();
+        let (gross, opening_area) = (gross * factor, opening_area * factor);
         self.quantities(
             e,
             "Qto_WallBaseQuantities",
             &[
                 ("Length", Quantity::Length(length)),
-                ("Height", Quantity::Length(height)),
+                ("Height", Quantity::Length(full_height)),
                 ("Width", Quantity::Length(thickness)),
-                ("GrossSideArea", Quantity::Area(length * height)),
-                ("NetSideArea", Quantity::Area((length * height - opening_area).max(0.0))),
+                ("GrossSideArea", Quantity::Area(gross)),
+                ("NetSideArea", Quantity::Area((gross - opening_area).max(0.0))),
                 ("NetVolume", Quantity::Volume(self.geom.volume(e.id))),
             ],
         );
+        if let Some(p) = profile {
+            let props = vec![
+                ("Profile", Value::Typed("IFCTEXT", Box::new(cc_core::curtain::to_text(p).into()))),
+                ("Height", Value::Typed("IFCLENGTHMEASURE", Box::new(Value::Real(height)))),
+                ("Width", Value::Typed("IFCPOSITIVELENGTHMEASURE", Box::new(Value::Real(thickness)))),
+            ];
+            self.property_set(&format!("wall-profile-{}", e.id), WALL_PROFILE_PSET, vec![product], props);
+        }
+        // Its layers stepped (see `layer_bodies`): its nominal height and width, the extents being its type's.
+        if g.is_banded() {
+            let props = vec![
+                ("Height", Value::Typed("IFCLENGTHMEASURE", Box::new(Value::Real(height)))),
+                ("Width", Value::Typed("IFCPOSITIVELENGTHMEASURE", Box::new(Value::Real(thickness)))),
+            ];
+            self.property_set(&format!("wall-layers-{}", e.id), WALL_LAYERS_PSET, vec![product], props);
+        }
 
         for o in g.openings.clone() {
             self.write_opening(g, placement, product, &o);
@@ -2640,23 +3305,41 @@ impl<'a> Exporter<'a> {
                 (placement, body, Frame::horizontal(DVec3::new(jamb.x, jamb.y, 0.0), x))
             }
             None => {
-                let at = Frame::at(DVec3::new(o.u0, 0.0, o.z0 - g.base_z));
+                // Through a slanted wall the opening leans with it: its foot moved as the wall's at
+                // its sill, extruded along the lean.
+                let lean = g.slant * (o.z0 - g.base_z);
+                let at = Frame::at(DVec3::new(o.u0, lean, o.z0 - g.base_z));
                 let placement = self.local_placement(Some(wall_placement), at);
-                let body = self.extrude_box(DVec3::new(0.0, -reach, 0.0), DVec3::new(width, reach, height));
+                let (min, max) = (DVec3::new(0.0, -reach, 0.0), DVec3::new(width, reach, height));
+                let body = if g.slant == 0.0 {
+                    self.extrude_box(min, max)
+                } else {
+                    self.extrude_box_along(min, max, DVec3::new(0.0, g.slant, 1.0))
+                };
                 (placement, body, Frame::at(DVec3::ZERO))
             }
         };
         let shape = self.shape(vec![body], None);
         let gid = self.guid(&format!("opening-{}", e.id));
         let n = Value::Null;
+        // A wall opening is the opening alone, named after its type.
+        let plain = matches!(e.kind, ElementKind::WallOpening(_));
+        let name = if plain { project.type_name(e.type_id) } else { "Opening" };
         let opening = self.w.add(
             "IFCOPENINGELEMENT",
-            args![gid, n.clone(), "Opening", n.clone(), n.clone(), placement, shape, n, Value::Enum("OPENING")],
+            args![gid, n.clone(), name, n.clone(), n.clone(), placement, shape, n, Value::Enum("OPENING")],
         );
         let gid = self.guid(&format!("voids-{}", e.id));
         self.w.add("IFCRELVOIDSELEMENT", args![gid, Value::Null, Value::Null, Value::Null, wall, opening]);
         // A curtain wall standing in the wall is written on its own: the wall only opens.
         if matches!(e.kind, ElementKind::Wall(_)) {
+            return;
+        }
+        // A wall opening has no filling: its sizes go in a property set of the opening.
+        if plain {
+            let length = |v: f64| Value::Typed("IFCLENGTHMEASURE", Box::new(Value::Real(v)));
+            let props = vec![("Width", length(width)), ("Height", length(height)), ("Sill", length(o.z0 - g.base_z))];
+            self.property_set(&format!("wall-opening-{}", e.id), WALL_OPENING_PSET, vec![opening], props);
             return;
         }
 
@@ -2665,8 +3348,10 @@ impl<'a> Exporter<'a> {
         let frame_style = self.style("Frame", FRAME_COLOR, 0.0);
         let mut parts = opening_parts(project, e, width, height, g.half);
         parts.retain(|p| !p.plan_only);
-        // Shapes mix no representation types: with any faceted piece, all pieces are face sets.
-        let tessellated = parts.iter().any(|p| !p.faces.is_empty());
+        // Shapes mix no representation types: with any faceted piece, all pieces are face sets. In
+        // a slanted wall every piece leans as the wall does above the opening's foot.
+        let slant = if g.arc.is_none() { g.slant } else { 0.0 };
+        let tessellated = slant != 0.0 || parts.iter().any(|p| !p.faces.is_empty());
         let mut items = Vec::new();
         for part in parts {
             let item = if tessellated {
@@ -2677,6 +3362,10 @@ impl<'a> Exporter<'a> {
                 } else {
                     part.faces
                 };
+                let faces: Vec<Vec<DVec3>> = faces
+                    .into_iter()
+                    .map(|f| f.into_iter().map(|v| DVec3::new(v.x, v.y + slant * v.z, v.z)).collect())
+                    .collect();
                 let Some(item) = self.face_set(&faces) else { continue };
                 item
             } else {
@@ -2745,6 +3434,56 @@ impl<'a> Exporter<'a> {
     /// A closed profile of two arcs and two lines through `pts` (in the
     /// placement's coordinates): an arc through the first three points, a
     /// line to the fourth, an arc through the last three and a line back.
+    /// A haunched strip footing's body as its section swept exactly, so
+    /// importers read it back as a strip (#435): along an arc, the section
+    /// revolved about the arc's vertical axis (an `IfcRevolvedAreaSolid`);
+    /// straight, the section extruded level along the strip. `None` when the
+    /// strip slopes, its ends are cut at an angle by joins, or the section has
+    /// holes; those stay closed shells.
+    fn strip_sweep(&mut self, g: &cc_geom::BeamGeom, level_z: f64) -> Option<Id> {
+        let section = &g.section;
+        if !g.is_square() || g.slope.abs() > 1e-12 || !section.holes.is_empty() || section.outer.len() < 3 {
+            return None;
+        }
+        let (u0, u1) = (g.start_ext.0, g.end_ext.0);
+        let z0 = g.z_range.0 - level_z;
+        if !(u1 - u0 > 1e-6 && z0.is_finite()) {
+            return None;
+        }
+        let area = Value::Enum("AREA");
+        match &g.arc {
+            Some(a) => {
+                // In the plane of the axis and the radius at the first end (counter-clockwise
+                // in plan): x out from the axis, y up; the revolution turns about local y.
+                let sign = a.sign();
+                let (t0, t1) = (a.angle_at(u0), a.angle_at(u1));
+                let (start, sweep) = (t0.min(t1), (t1 - t0).abs());
+                let radial = DVec2::from_angle(start);
+                let pts: Vec<DVec2> = section.outer.iter().map(|p| DVec2::new(a.radius - sign * p.x, p.y)).collect();
+                if pts.iter().any(|p| !(p.x > 1e-6 && p.is_finite())) || sweep.is_nan() || sweep <= 1e-6 {
+                    return None;
+                }
+                let curve = self.polyline(&pts);
+                let profile = self.w.add("IFCARBITRARYCLOSEDPROFILEDEF", args![area, Value::Null, curve]);
+                let x = DVec3::new(radial.x, radial.y, 0.0);
+                let frame = Frame { origin: DVec3::new(a.center.x, a.center.y, z0), x, z: x.cross(DVec3::Z) };
+                let position = self.placement3(frame);
+                let location = self.origin3;
+                let up = self.w.add("IFCDIRECTION", args![reals(&[0.0, 1.0, 0.0])]);
+                let axis = self.w.add("IFCAXIS1PLACEMENT", args![location, up]);
+                Some(self.w.add("IFCREVOLVEDAREASOLID", args![profile, position, axis, sweep]))
+            }
+            None => {
+                // Square to the strip: x across it (to its left), y up, extruded along it.
+                let start = g.world(u0, 0.0);
+                let dir = DVec3::new(g.dir.x, g.dir.y, 0.0);
+                let frame = Frame { origin: DVec3::new(start.x, start.y, z0), x: DVec3::Z.cross(dir), z: dir };
+                let position = self.placement3(frame);
+                Some(self.extrude_polygon(&section.outer, position, self.dir_z, u1 - u0))
+            }
+        }
+    }
+
     fn arc_band_profile(&mut self, pts: [DVec2; 6]) -> Id {
         let coords: Vec<Value> = pts.iter().map(|q| reals(&[q.x, q.y])).collect();
         let list = self.w.add("IFCCARTESIANPOINTLIST2D", args![coords]);
@@ -2788,17 +3527,18 @@ impl<'a> Exporter<'a> {
                     "CEILING",
                 )
             }
-            // Pitched roofs, and any roof with openings, as their computed solid.
+            // Pitched roofs, any roof with openings, and roofs joins change, as their computed solid.
             ElementKind::Roof(r)
                 if matches!(r.shape, RoofShape::Gable { .. } | RoofShape::Hip { .. })
                     || !r.holes.is_empty()
-                    || !r.cuts.is_empty() =>
+                    || !r.cuts.is_empty()
+                    || self.geom.roof_joins.get(&id).is_some_and(|j| j.active()) =>
             {
                 self.write_pitched_roof(e, r, storey);
                 return;
             }
             ElementKind::Roof(r) => {
-                let fp = polygon::ccw(&polygon::offset(&r.footprint, r.overhang));
+                let fp = cc_geom::roofs::outline(r).points;
                 match r.shape {
                     RoofShape::Flat => (
                         Frame::at(DVec3::new(0.0, 0.0, r.base_offset)),
@@ -2815,7 +3555,7 @@ impl<'a> Exporter<'a> {
                         let a = direction_deg.to_radians();
                         let d = DVec2::new(a.cos(), a.sin());
                         let across = d.perp();
-                        let min = fp.iter().map(|p| p.dot(d)).fold(f64::INFINITY, f64::min);
+                        let min = cc_geom::roofs::shed_low(r, d);
                         let stretch = (1.0 + slope * slope).sqrt();
                         let c = 1.0 / stretch;
                         let frame = Frame {
@@ -2843,8 +3583,19 @@ impl<'a> Exporter<'a> {
         } else {
             let placement = self.local_placement(Some(storey), frame);
             let dir = self.direction(dir);
-            // Floor openings and shaft cuts: voids of the profile, clockwise.
+            // An outline drawn with arcs or circles, in plan coordinates: its curves (#368).
+            let curves = match &e.kind {
+                ElementKind::Floor(f) => curve_profile(f.sketch.as_ref(), &f.boundary, &f.openings),
+                ElementKind::Ceiling(c) => curve_profile(c.sketch.as_ref(), &c.boundary, &[]),
+                ElementKind::Roof(r) if matches!(r.shape, RoofShape::Flat) && r.overhang == 0.0 => {
+                    curve_profile(r.sketch.as_ref(), &r.footprint, &r.holes)
+                }
+                _ => None,
+            };
+            // Floor openings and shaft cuts: voids of the profile, clockwise
+            // (only the cuts when the curves draw the openings).
             let holes: Vec<&Vec<DVec2>> = match &e.kind {
+                ElementKind::Floor(f) if curves.is_some() => f.cuts.iter().collect(),
                 ElementKind::Floor(f) => f.all_openings().collect(),
                 ElementKind::Ceiling(c) => c.cuts.iter().collect(),
                 _ => Vec::new(),
@@ -2861,7 +3612,10 @@ impl<'a> Exporter<'a> {
                     .collect(),
                 _ => Vec::new(),
             };
-            let body = self.extrude_polygon_with_voids(&profile, &voids, self.identity, dir, depth);
+            let body = match &curves {
+                Some(curves) => self.extrude_curves(curves, &voids, self.identity, dir, depth),
+                None => self.extrude_polygon_with_voids(&profile, &voids, self.identity, dir, depth),
+            };
             let style = self.material_style(ty.main_material());
             self.styled(body, style);
             (placement, self.shape(vec![body], None))
@@ -2944,22 +3698,41 @@ impl<'a> Exporter<'a> {
         let product = self.w.add("IFCROOF", attrs);
         self.products.insert(e.id, product);
         self.register(e, product);
-        let projected = cc_geom::roofs::plan_area(r);
         let slope = match r.shape {
             RoofShape::Gable { slope, .. } | RoofShape::Hip { slope } | RoofShape::Shed { slope, .. } => slope,
             RoofShape::Flat => 0.0,
         };
+        // A roof a join changed counts the part it keeps.
+        let (projected, gross) = match geom.roof_joins.get(&e.id).filter(|j| j.active()) {
+            Some(j) => (j.plan_area, j.sloped_area),
+            None => {
+                let projected = cc_geom::roofs::plan_area(r);
+                (projected, projected * (1.0 + slope * slope).sqrt())
+            }
+        };
         self.quantities(
             e,
             "Qto_RoofBaseQuantities",
-            &[
-                ("GrossArea", Quantity::Area(projected * (1.0 + slope * slope).sqrt())),
-                ("ProjectedArea", Quantity::Area(projected)),
-            ],
+            &[("GrossArea", Quantity::Area(gross)), ("ProjectedArea", Quantity::Area(projected))],
         );
+        self.roof_join_set(e, product);
         if let TypeData::Roof { covering, framing, .. } = &ty.data {
             self.write_roof_framing(e, product, storey, level_z, *covering, framing);
         }
+    }
+
+    /// A roof's join in [`ROOF_JOIN_PSET`]: the GlobalId of the roof it is
+    /// joined to (`JoinedTo`), and whether a join changed its body
+    /// (`Joined`: joined, or cut by a roof joined to it), so importers keep
+    /// that body as it is.
+    fn roof_join_set(&mut self, e: &Element, roof: Id) {
+        let Some(j) = self.geom.roof_joins.get(&e.id) else { return };
+        let label = |s: Value| Value::Typed("IFCLABEL", Box::new(s));
+        let mut props = vec![("Joined", Value::Typed("IFCBOOLEAN", Box::new(j.active().into())))];
+        if let Some(to) = j.to.and_then(|t| self.project.element(t)) {
+            props.push(("JoinedTo", label(self.guid_of(to.uid, &format!("element-{}", to.id)))));
+        }
+        self.property_set(&format!("roof-join-{}", e.id), ROOF_JOIN_PSET, vec![roof], props);
     }
 
     /// A roof's covering and framing: the type's choices in [`ROOFING_PSET`]
@@ -3170,16 +3943,59 @@ fn directrix(bar: &cc_geom::rebar::Bar, diameter: f64) -> Vec<DVec3> {
     std::iter::once(mid).chain(pts[1..].iter().copied()).chain([a, mid + back]).collect()
 }
 
+/// The outline of an annular sector with a hollow (`r_in` above 0) as
+/// curves, placed as its type places the section (mirrored across the Y
+/// axis, then turned by `rotation_deg`): the outer arc, a radial side, the
+/// inner arc and the other side, counter-clockwise. `None` for other shapes,
+/// a circular sector and invalid values.
+fn sector_curves(shape: &ProfileShape, rotation_deg: f64, mirror: bool) -> Option<Vec<SketchCurve>> {
+    let ProfileShape::AnnularSector { r_in, r_out, sweep } = *shape else { return None };
+    let center = shape.sector_center()?;
+    if !(r_in > 0.0 && r_out > r_in && sweep > 0.0 && rotation_deg.is_finite()) {
+        return None;
+    }
+    let half = sweep.to_radians() / 2.0;
+    let at = |r: f64, side: f64| center + DVec2::new(side * r * half.sin(), r * half.cos());
+    let turn = DVec2::from_angle(rotation_deg.to_radians());
+    // Mirroring a shape symmetric about the Y axis leaves it as it is.
+    let place = |p: DVec2| turn.rotate(if mirror { DVec2::new(-p.x, p.y) } else { p });
+    let (out_r, out_l, in_l, in_r) = (at(r_out, 1.0), at(r_out, -1.0), at(r_in, -1.0), at(r_in, 1.0));
+    let bulge = (sweep.to_radians() / 4.0).tan();
+    let [out_r, out_l, in_l, in_r] = [out_r, out_l, in_l, in_r].map(place);
+    Some(vec![
+        SketchCurve::Arc { a: out_r, b: out_l, bulge },
+        SketchCurve::Line { a: out_l, b: in_l },
+        SketchCurve::Arc { a: in_l, b: in_r, bulge: -bulge },
+        SketchCurve::Line { a: in_r, b: out_r },
+    ])
+}
+
+/// Whether a shape is an annular sector written with its arcs ([`sector_curves`]).
+fn is_hollow_sector(shape: &ProfileShape) -> bool {
+    matches!(*shape, ProfileShape::AnnularSector { r_in, r_out, sweep } if r_in > 0.0 && r_out > r_in && sweep > 0.0)
+}
+
+/// Whether the ends of `curves` are corners of `outline` (within 0.01 mm),
+/// so the curves draw the section the type places.
+fn on_outline(curves: &[SketchCurve], outline: &SectionOutline) -> bool {
+    let near = |p: DVec2| outline.outer.iter().any(|q| q.distance(p) <= 1e-5);
+    curves.iter().all(|c| match *c {
+        SketchCurve::Arc { a, b, .. } | SketchCurve::Line { a, b } => near(a) && near(b),
+        _ => false,
+    })
+}
+
 /// The area of a type's section as [`Exporter::type_profile`] writes it:
 /// exact when it is a parametric profile (circles, root and corner radii
-/// written as such), else its outline's, whose arcs are chords there too.
+/// written as such) or an annular sector (written with its arcs),
+/// else its outline's, whose arcs are chords there too.
 fn section_area(project: &Project, data: &TypeData) -> f64 {
     let (TypeData::Column { profile_mirror, .. } | TypeData::Beam { profile_mirror, .. }) = data else { return 0.0 };
     let Some(section) = project.type_section(data) else { return 0.0 };
     let parametric = section
         .profile
         .and_then(|p| project.profile(p))
-        .is_some_and(|d| !*profile_mirror && parametric_profile(&d.shape).is_some());
+        .is_some_and(|d| (!*profile_mirror && parametric_profile(&d.shape).is_some()) || is_hollow_sector(&d.shape));
     let exact = if parametric { project.exact_section_area(data) } else { None };
     exact.unwrap_or_else(|| section.outline.properties(0.0).area)
 }
@@ -3244,8 +4060,24 @@ pub const PHASING_PSET: &str = "ConstructCAD_Phasing";
 /// Property set of a curtain wall's grid: the type's `System` and the wall's
 /// `Edits` as text (see `cc_core::curtain::to_text`), its `Height` and `Bulge`.
 pub const CURTAIN_PSET: &str = "ConstructCAD_Curtain";
+/// Property set of a wall's elevation profile (see `cc_core::wall_profile`):
+/// the `Profile` as text (see `cc_core::curtain::to_text`; `u` along the
+/// wall's axis from its start, `z` above its base), its nominal `Height` and
+/// its `Width`, so import rebuilds the wall.
+pub const WALL_PROFILE_PSET: &str = "ConstructCAD_WallProfile";
+/// Property set of a wall type whose layers have vertical extents of their own
+/// (see `cc_core::layer_extent`): its `Extents`, one `(base_offset, height)`
+/// per layer in the order of its layer set, as text (see
+/// `cc_core::curtain::to_text`); on each of its walls, their nominal `Height`
+/// and `Width`, so import rebuilds the walls whose body is one item per layer.
+pub const WALL_LAYERS_PSET: &str = "ConstructCAD_WallLayers";
 /// Property set of a roof's covering and framing (see `write_roof_framing`).
 pub const ROOFING_PSET: &str = "ConstructCAD_Roofing";
+/// Property set of a roof joined to another, or cut by one (see
+/// `cc_core::Roof::join_to`): `JoinedTo`, the GlobalId of the roof it is
+/// joined to, and `Joined`, whether a join changed its body (then written
+/// as it is, and imported so).
+pub const ROOF_JOIN_PSET: &str = "ConstructCAD_RoofJoin";
 /// `Category` of the material profile of a cold-formed section (rolled and
 /// cold-formed steel share their materials).
 pub const COLD_FORMED_CATEGORY: &str = "ColdFormed";
@@ -3265,6 +4097,22 @@ pub const PILE_CAP_PSET: &str = "ConstructCAD_PileCap";
 /// GlobalId (`Cap`) and the pile's place in its layout (`CapIndex`).
 pub const PILE_PSET: &str = "ConstructCAD_Pile";
 
+/// Property set of a pipe segment type that is a size of a pipe series:
+/// the series' `Code`, the `Size`, `Standard`, `OutsideDiameter`,
+/// `InsideDiameter`, `WallThickness` and `Pressure`.
+pub const PIPE_SERIES_PSET: &str = "ConstructCAD_PipeSeries";
+
+/// The `IfcPipeFittingTypeEnum` of a catalog fitting kind.
+fn pipe_fitting_type(kind: cc_core::FittingRowKind) -> &'static str {
+    use cc_core::FittingRowKind as K;
+    match kind {
+        K::Elbow => "BEND",
+        K::Tee | K::Wye | K::Cross => "JUNCTION",
+        K::Coupling => "CONNECTOR",
+        K::Reducer => "TRANSITION",
+    }
+}
+
 /// The `IfcPileTypeEnum`, `IfcPileConstructionEnum` and, for a user-defined
 /// type, the object type of a pile kind: bored piles are bored and cast in
 /// place, precast and steel piles driven; augered and micro piles, cast in
@@ -3282,7 +4130,8 @@ pub fn pile_ifc(kind: cc_core::pile::PileKind) -> (&'static str, &'static str, O
 }
 /// What a reinforcement set says of its bars: `Partition`, `BarMark` (a mark
 /// given by hand), `Mark` (the mark its bars have, when they all have one)
-/// and `Grade` (see `Exporter::write_rebar`).
+/// and `Grade` (see `Exporter::write_rebar`); a set laid out in a host also
+/// its host's GlobalId (`Host`) and its `cc_core::Rebar` as text (`Layout`).
 pub const REBAR_PSET: &str = "ConstructCAD_Rebar";
 
 /// The framing's member sizes in [`ROOFING_PSET`]: member, width and height properties.
@@ -3449,11 +4298,12 @@ fn component_entity(def: &cc_core::ComponentDef) -> (&'static str, &'static str,
         cc_core::ComponentKind::Plumbing => ("IFCSANITARYTERMINAL", "NOTDEFINED"),
         cc_core::ComponentKind::Lighting => ("IFCLIGHTFIXTURE", "NOTDEFINED"),
         cc_core::ComponentKind::Electrical => ("IFCBUILDINGELEMENTPROXY", "NOTDEFINED"),
-        // A niche is written as its wall's opening, never as a product of its own.
+        // Niches and wall openings are written as their walls' openings, never as products of their own.
         cc_core::ComponentKind::Generic
         | cc_core::ComponentKind::TitleBlock
         | cc_core::ComponentKind::Detail
-        | cc_core::ComponentKind::Niche => ("IFCBUILDINGELEMENTPROXY", "NOTDEFINED"),
+        | cc_core::ComponentKind::Niche
+        | cc_core::ComponentKind::WallOpening => ("IFCBUILDINGELEMENTPROXY", "NOTDEFINED"),
         cc_core::ComponentKind::Door => ("IFCDOOR", "DOOR"),
         cc_core::ComponentKind::Window => ("IFCWINDOW", "WINDOW"),
     };

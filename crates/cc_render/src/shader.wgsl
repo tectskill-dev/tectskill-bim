@@ -1,8 +1,17 @@
 struct Uniforms {
     view_proj: mat4x4<f32>,
     light_dir: vec4<f32>,
-    /// x: 1 to leave faces unlit (hidden line, consistent colors).
+    /// x: 1 to leave faces unlit (hidden line, consistent colors); y: 1 to
+    /// shade them grey (shaded); z: what the unlit styles keep of a color
+    /// in a cast shadow.
     style: vec4<f32>,
+    /// The shaded style's greys, as displayed: x where no light reaches,
+    /// y what a face square to the light adds, z a cast shadow's (never
+    /// lighter than the face); w the opacity of the ground's shadows.
+    shading: vec4<f32>,
+    /// xyz: where the viewer is (w = 1), or the direction towards an
+    /// orthographic viewer (w = 0).
+    eye: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -149,10 +158,50 @@ fn surface(color: vec3<f32>, plane: vec2<f32>, fg: vec4<f32>, bg: vec4<f32>, tex
     return base;
 }
 
+// The shaded style's grey of a face at `facing` (the cosine of its angle to
+// the light), as displayed: white square to it, the ambient grey turned away.
+// The ends of edge lines. An edge between two facets of a curved surface
+// (`tex.w` 1: the other facet's normal in `fg`, the edge's middle in `bg`)
+// is drawn only as a silhouette: where, seen from its middle, one facet is
+// turned to the viewer and the other away. Elsewhere both its ends go to
+// one point outside the view.
+@vertex
+fn vs_edge(v: VsIn) -> VsOut {
+    var o: VsOut;
+    o.clip = u.view_proj * vec4<f32>(v.pos, 1.0);
+    o.normal = v.normal;
+    o.color = v.color;
+    o.plane = v.plane;
+    o.fg = vec4<f32>(0.0);
+    o.bg = vec4<f32>(0.0);
+    o.tex = vec4<f32>(0.0);
+    if v.tex.w > 0.5 {
+        // A point eye (w = 1), or the direction to an orthographic one (w = 0).
+        let to_eye = select(u.eye.xyz, u.eye.xyz - v.bg.xyz, u.eye.w > 0.5);
+        if dot(v.normal, to_eye) * dot(v.fg.xyz, to_eye) > 0.0 {
+            o.clip = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+        }
+    }
+    return o;
+}
+
+fn shaded_grey(facing: f32) -> f32 {
+    return u.shading.x + u.shading.y * clamp(facing, 0.0, 1.0);
+}
+
+// A face of the shaded style: its color (white, unless view graphics
+// override it) as displayed, times its grey.
+fn greyed(base: vec3<f32>, grey: f32, alpha: f32) -> vec4<f32> {
+    return vec4<f32>(gamma_from_linear(base) * grey, alpha);
+}
+
 @fragment
 fn fs_face(i: VsOut) -> @location(0) vec4<f32> {
     let n = normalize(i.normal);
     let base = surface(i.color.rgb, i.plane, i.fg, i.bg, i.tex);
+    if u.style.y > 0.5 {
+        return greyed(base, shaded_grey(dot(n, normalize(u.light_dir.xyz))), i.color.a);
+    }
     let diffuse = max(dot(n, normalize(u.light_dir.xyz)), 0.0);
     // Hemispheric ambient keeps faces turned away from the sun readable.
     let sky = 0.5 + 0.5 * n.z;

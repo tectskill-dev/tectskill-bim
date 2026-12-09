@@ -8,7 +8,8 @@ use crate::registry::{Command, CommandKind};
 use crate::session::Session;
 use crate::t;
 use cc_core::{
-    CameraState, Direction, Project, RenderSettings, SheetSize, View, ViewCategory, ViewId, ViewKind, Viewport,
+    CameraState, Direction, Project, RenderSettings, ShadingSettings, SheetSize, View, ViewCategory, ViewId, ViewKind,
+    Viewport,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -29,8 +30,10 @@ pub(crate) fn view_out(s: &Session, id: ViewId) -> Value {
 /// `drafting` (a 2D view independent of the model, showing only the text,
 /// dimensions and imported drawings placed in it; 1:10 by default), `schedule` (with `category`), `panel_diagram` (with `panel`: the
 /// single-line diagram and load schedule of a distribution board; default
-/// the only board) or `sheet` (A3, ANSI B in imperial projects, numbered after the others, with
-/// the first title block type).
+/// the only board) or `sheet` (with the paper and title block of the last sheet created and
+/// the next number in its numbering, `E-01` → `E-02`; the first sheet is A3, ANSI B in
+/// imperial projects, numbered `A101`, with the first title block type; `size`, `number`
+/// and `title_block` choose them).
 #[derive(Debug, Deserialize, Serialize, JsonSchema, Default)]
 #[serde(deny_unknown_fields)]
 pub struct ViewCreate {
@@ -65,10 +68,56 @@ pub struct ViewCreate {
     /// Distribution board element id, for a panel diagram.
     #[serde(default)]
     pub panel: Option<u64>,
+    /// Sheets: paper, `"A0"`…`"A4"`, `"ANSI A"`…`"ANSI E"`, `"ARCH A"`…`"ARCH E1"`, `"ARCH E"`,
+    /// or `{width, height}` in millimeters (50 to 5000) (default: that of the last sheet created).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<super::sheets::SizeArg>,
+    /// Sheets: the sheet number, not used by another sheet (default: the next in the
+    /// numbering of the last sheet created).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<String>,
+    /// Sheets: the title block type (id or name), or `null` for none (default: that of
+    /// the last sheet created).
+    #[serde(default, deserialize_with = "refs::nullable", skip_serializing_if = "Option::is_none")]
+    pub title_block: Option<Option<Ref>>,
 }
 
 fn count(p: &Project, c: ViewCategory) -> usize {
     p.views_of(c).count()
+}
+
+/// The kind of the sheet created last (the highest id), if any.
+fn last_sheet(p: &Project) -> Option<&ViewKind> {
+    p.views.values().rev().map(|v| &v.kind).find(|k| matches!(k, ViewKind::Sheet { .. }))
+}
+
+/// The sheet numbered `number` (trimmed), if any.
+fn sheet_with_number(p: &Project, number: &str) -> Option<ViewId> {
+    let number = number.trim();
+    p.views.values().find(|v| matches!(&v.kind, ViewKind::Sheet { number: n, .. } if n.trim() == number)).map(|v| v.id)
+}
+
+/// The number of a new sheet: the one after the last sheet created's
+/// (`E-01` → `E-02`, `A099` → `A100`: its prefix and its trailing number plus
+/// one, as many digits at least), skipping numbers in use. Without a last
+/// sheet, or when its number does not end in digits, `A101` onward.
+pub(crate) fn next_sheet_number(p: &Project) -> String {
+    let last = match last_sheet(p) {
+        Some(ViewKind::Sheet { number, .. }) => number.trim(),
+        _ => "",
+    };
+    let digits = last.len() - last.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    let (prefix, tail) = last.split_at_checked(last.len() - digits).unwrap_or((last, ""));
+    let (prefix, start, width) = match tail.parse::<u64>() {
+        Ok(n) if digits > 0 && digits <= 18 => (prefix, n + 1, digits),
+        _ => ("A", count(p, ViewCategory::Sheet) as u64 + 101, 0),
+    };
+    // One of the first `sheets + 1` candidates is free.
+    let candidates = count(p, ViewCategory::Sheet) as u64 + 1;
+    (start..start.saturating_add(candidates))
+        .map(|n| format!("{prefix}{n:0width$}"))
+        .find(|n| sheet_with_number(p, n).is_none())
+        .unwrap_or_else(|| format!("{prefix}{start:0width$}"))
 }
 
 impl Command for ViewCreate {
@@ -77,6 +126,9 @@ impl Command for ViewCreate {
     fn run(self, s: &mut Session) -> Result<Value> {
         let p = s.project();
         let given_scale = self.scale.as_ref().map(ScaleArg::ratio).transpose()?;
+        if self.kind != "sheet" && (self.size.is_some() || self.number.is_some() || self.title_block.is_some()) {
+            return Err(EngineError::invalid("size, number and title_block are for sheets"));
+        }
         let (name, scale, kind, tx) = match self.kind.as_str() {
             "floor_plan" | "ceiling_plan" => {
                 let level = refs::level_or_first(p, self.level.as_ref())?;
@@ -149,7 +201,7 @@ impl Command for ViewCreate {
                 (
                     t!("default-3d-name", "n" => n),
                     100,
-                    ViewKind::ThreeD { camera: CameraState::default(), analytical: false, rebar: false },
+                    ViewKind::ThreeD { camera: CameraState::default(), home: None, analytical: false, rebar: false },
                     t!("tx-new-view"),
                 )
             }
@@ -158,7 +210,7 @@ impl Command for ViewCreate {
                 (
                     t!("default-analytical-name", "n" => n),
                     100,
-                    ViewKind::ThreeD { camera: CameraState::default(), analytical: true, rebar: false },
+                    ViewKind::ThreeD { camera: CameraState::default(), home: None, analytical: true, rebar: false },
                     t!("tx-new-view"),
                 )
             }
@@ -167,7 +219,7 @@ impl Command for ViewCreate {
                 (
                     t!("default-rebar-view-name", "n" => n),
                     50,
-                    ViewKind::ThreeD { camera: CameraState::default(), analytical: false, rebar: true },
+                    ViewKind::ThreeD { camera: CameraState::default(), home: None, analytical: false, rebar: true },
                     t!("tx-new-view"),
                 )
             }
@@ -211,14 +263,46 @@ impl Command for ViewCreate {
                 (name, 50, ViewKind::Diagram { panel: board.id }, t!("tx-new-view"))
             }
             "sheet" => {
-                let n = count(p, ViewCategory::Sheet) + 101;
-                let size = SheetSize::default_for(p.measurement_system());
+                // The last sheet created sets the paper, title block and numbering.
+                let last = last_sheet(p);
+                let (mut size, portrait, mut title_block) = match last {
+                    Some(ViewKind::Sheet { size, portrait, title_block, .. }) => {
+                        let tb = match title_block {
+                            Some(t) if p.title_blocks().contains(t) => Some(*t),
+                            Some(_) => p.title_blocks().first().copied(),
+                            None => None,
+                        };
+                        (*size, *portrait, tb)
+                    }
+                    _ => (SheetSize::default_for(p.measurement_system()), false, p.title_blocks().first().copied()),
+                };
+                if let Some(arg) = &self.size {
+                    size = arg.size()?;
+                }
+                match &self.title_block {
+                    Some(Some(r)) => title_block = Some(super::sheets::title_block_type(p, r)?),
+                    Some(None) => title_block = None,
+                    None => {}
+                }
+                let number = match self.number.as_deref().map(str::trim) {
+                    Some("") => return Err(EngineError::invalid("the sheet number is empty")),
+                    Some(n) => {
+                        if let Some(other) = sheet_with_number(p, n) {
+                            return Err(EngineError::invalid(format!(
+                                "the sheet number '{n}' is already used by {}",
+                                sheet_label(p, other)
+                            )));
+                        }
+                        n.to_string()
+                    }
+                    None => next_sheet_number(p),
+                };
                 let kind = ViewKind::Sheet {
-                    number: format!("A{n}"),
+                    number,
                     size,
-                    portrait: false,
+                    portrait,
                     viewports: Vec::new(),
-                    title_block: p.title_blocks().first().copied(),
+                    title_block,
                     fields: Default::default(),
                     issue_date: String::new(),
                 };
@@ -245,7 +329,7 @@ fn capitalized(s: &str) -> String {
 /// Change a view: name, scale, phase and phase filter, and its `params` as
 /// `view_get` shows them (merged: cut height, section depth, legend types,
 /// schedule fields, sort, filter and totals, sheet number and size,
-/// viewport positions…), the crop, the sun and the render settings.
+/// viewport positions…), the crop, the sun, the render settings and the shading.
 #[derive(Debug, Deserialize, Serialize, JsonSchema, Default)]
 #[serde(deny_unknown_fields)]
 pub struct ViewSet {
@@ -259,6 +343,9 @@ pub struct ViewSet {
     #[serde(default)]
     pub scale: Option<ScaleArg>,
     /// Fields of the view's parameters to change, shaped like `params` in `view_get`.
+    /// A 3D view's `camera` takes `projection`: `Perspective` or `Orthographic` (parallel,
+    /// seeing at its target the height the perspective sees there); its `home` is the camera
+    /// the view cube's home goes back to (`null`: the default view, framing the model).
     #[serde(default)]
     pub params: Option<Value>,
     /// Phase the view shows (id or name; plans, elevations, sections, 3D views, schedules).
@@ -269,7 +356,8 @@ pub struct ViewSet {
     #[serde(default)]
     pub detail: Option<String>,
     /// Visual style: `wireframe` (every edge, no faces), `hidden_line` (white
-    /// faces), `shaded`, `consistent_colors` (material colors, unlit),
+    /// faces), `shaded` (white faces greyed by the light, with the sun's
+    /// shadows), `consistent_colors` (material colors, unlit),
     /// `textures` (appearance colors and surface patterns), or `default`
     /// (plans hidden line, other views shaded).
     #[serde(default)]
@@ -288,6 +376,11 @@ pub struct ViewSet {
     /// sections): the fields to change, shaped like `sun` in `view_get`
     /// (a view without a sun starts from a still sun on 2026-06-21 at
     /// 10:00), `{"preset": name}` to take a preset, or `null` to remove it.
+    /// With `shadows`, the sun casts shadows in 3D views and, in the
+    /// shaded, consistent colors and textures styles, in plans, elevations
+    /// and sections (a floor plan from the whole model, a section from
+    /// what lies beyond its line, neither onto what is indoors; ceiling
+    /// plans draw none).
     #[serde(default, deserialize_with = "refs::nullable", skip_serializing_if = "Option::is_none")]
     pub sun: Option<Option<super::sun::SunArg>>,
     /// The view's photorealistic render settings (3D views only): the fields
@@ -300,6 +393,39 @@ pub struct ViewSet {
     /// starts from the defaults. `null` removes them.
     #[serde(default, deserialize_with = "refs::nullable", skip_serializing_if = "Option::is_none")]
     pub render: Option<Option<Value>>,
+    /// How the view shades faces and casts shadows in the shaded,
+    /// consistent colors and textures styles (plans, ceiling plans, 3D
+    /// views, elevations and sections; not photorealistic renders): the
+    /// fields to change, shaped like `shading` in `view_get`: `ambient`,
+    /// the light of a face turned away from the light, 0.3 (dark grey) to
+    /// 1 (no shading; default 0.6), and `shadow`, how dark cast shadows
+    /// are, 0 (none) to 1 (black; default 0.55, a shaded shadow's grey
+    /// being `1 - shadow`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shading: Option<Value>,
+    /// Floor and ceiling plans: the tag type the plan tags each target
+    /// with, by target (`door`, `window`, `room`, `column`, `beam`,
+    /// `foundation`): a tag type id or name, or `null` to use the
+    /// project's first tag type of the target. Targets left out keep theirs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag_types: Option<std::collections::BTreeMap<String, Option<Ref>>>,
+    /// Sections and elevations: the view mark type (id or name, of the
+    /// view's kind) their mark in plans is drawn with, or `null` for the
+    /// project's first of the kind (see `view_mark_type_create`).
+    #[serde(default, deserialize_with = "refs::nullable", skip_serializing_if = "Option::is_none")]
+    pub mark_type: Option<Option<Ref>>,
+    /// Show the reinforcement: in a floor plan, elevation or section, every bar within the
+    /// view's range drawn over the model (bars the cut plane crosses as dots as wide as the
+    /// bar, the rest as thin lines, up to the plan's level below or the section's depth); in a
+    /// 3D view, its own reinforcement switch (its `rebar` parameter).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rebar: Option<bool>,
+    /// Services floor plans: label each fitting of the plan's discipline
+    /// with its catalog piece's name (else its kind and size; a fitting the
+    /// catalog has no piece for in red, circled, with why). `fitting_tags`
+    /// lists them and `fitting_tag_set` moves, turns or hides them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fitting_tags: Option<bool>,
 }
 
 /// The render settings `patch` makes of `current` (the defaults when none):
@@ -316,6 +442,20 @@ pub(crate) fn apply_render(current: Option<&RenderSettings>, patch: &Value) -> R
         return Err(EngineError::invalid(t!("msg-render-range")));
     }
     Ok(settings)
+}
+
+/// The shading `patch` makes of `current`: a merge patch over its serde
+/// form, refused when it names an unknown field or leaves a value out of range.
+pub(crate) fn apply_shading(current: &ShadingSettings, patch: &Value) -> Result<ShadingSettings> {
+    let mut value = serde_json::to_value(current).map_err(|e| EngineError::invalid(e.to_string()))?;
+    known_fields(&value, patch, "shading")?;
+    merge(&mut value, patch);
+    let shading: ShadingSettings =
+        serde_json::from_value(value).map_err(|e| EngineError::invalid(format!("shading: {e}")))?;
+    if !shading.is_valid() {
+        return Err(EngineError::invalid(t!("msg-shading-range")));
+    }
+    Ok(shading)
 }
 
 /// Every key of `patch` is a field of `form` (objects, recursively).
@@ -401,6 +541,24 @@ impl Command for ViewSet {
             Some(None) => Some(None),
             None => None,
         };
+        let shading = match &self.shading {
+            Some(_) if !view.kind.takes_sun() => return Err(EngineError::invalid(t!("msg-shading-view"))),
+            Some(patch) => Some(apply_shading(&view.shading, patch)?),
+            None => None,
+        };
+        if self.rebar.is_some() && !view.kind.takes_rebar() && !matches!(view.kind, ViewKind::ThreeD { .. }) {
+            return Err(EngineError::invalid("reinforcement shows in floor plans, elevations, sections and 3D views"));
+        }
+        if self.fitting_tags == Some(true) && !view.takes_fitting_tags() {
+            return Err(EngineError::invalid("fittings are labelled in services floor plans"));
+        }
+        let tag_types =
+            self.tag_types.as_ref().map(|patch| super::tags::apply_view_tag_types(p, &view, patch)).transpose()?;
+        let mark_type = self
+            .mark_type
+            .as_ref()
+            .map(|r| super::view_marks::apply_view_mark_type(p, &view, r.as_ref()))
+            .transpose()?;
         // Properties the view's template controls stay as the template has them.
         if let Some(t) = view.template.and_then(|t| p.template(t)) {
             let mut new = view.clone();
@@ -460,6 +618,24 @@ impl Command for ViewSet {
             }
             if let Some(render) = render {
                 v.render = render;
+            }
+            if let Some(shading) = shading {
+                v.shading = shading;
+            }
+            if let Some(tag_types) = tag_types {
+                v.tag_types = tag_types;
+            }
+            if let Some(mark_type) = mark_type {
+                v.mark_type = mark_type;
+            }
+            if let Some(on) = self.rebar {
+                match &mut v.kind {
+                    ViewKind::ThreeD { rebar, .. } => *rebar = on,
+                    _ => v.rebar = on,
+                }
+            }
+            if let Some(on) = self.fitting_tags {
+                v.fitting_tags = on;
             }
             Ok(())
         })?;
@@ -560,8 +736,20 @@ pub(crate) fn sheet(p: &Project, r: &Ref) -> Result<ViewId> {
     }
 }
 
+/// "A102 - Name": how a sheet is named in messages.
+fn sheet_label(p: &Project, sheet: ViewId) -> String {
+    match p.view(sheet) {
+        Some(View { name, kind: ViewKind::Sheet { number, .. }, .. }) if !number.is_empty() => {
+            format!("{number} - {name}")
+        }
+        Some(v) => v.name.clone(),
+        None => String::new(),
+    }
+}
+
 /// Place a view on a sheet at `center` (paper millimeters; default left of
-/// center). A view can be on only one sheet; sheets cannot be placed.
+/// center). A view can be on only one sheet; sheets cannot be placed. With
+/// `move_from_sheet`, a view already on another sheet is moved here.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SheetPlaceView {
@@ -570,6 +758,10 @@ pub struct SheetPlaceView {
     /// Center of the viewport on the sheet, paper millimeters.
     #[serde(default)]
     pub center: Option<Point>,
+    /// Move the view here when it is already on another sheet (one undo
+    /// step), instead of refusing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub move_from_sheet: bool,
 }
 
 impl Command for SheetPlaceView {
@@ -582,12 +774,18 @@ impl Command for SheetPlaceView {
         if !p.view(view).is_some_and(|v| v.placeable()) {
             return Err(EngineError::invalid("this view cannot be placed on a sheet"));
         }
-        if sheet_of(p, view).is_some() {
-            return Err(EngineError::rejected(t!("msg-view-already-placed")));
+        let from = sheet_of(p, view);
+        if let Some(from) = from
+            && (from == sheet_id || !self.move_from_sheet)
+        {
+            return Err(EngineError::rejected(t!("msg-view-already-placed", "sheet" => sheet_label(p, from))));
         }
         let center = self.center.map(point).transpose()?;
         let paper = p.view(sheet_id).and_then(|v| v.paper_mm()).unwrap_or(glam::DVec2::new(420.0, 297.0));
         edit(s, t!("tx-place-view"), |e| {
+            if let Some(ViewKind::Sheet { viewports, .. }) = from.and_then(|f| e.view_mut(f)).map(|v| &mut v.kind) {
+                viewports.retain(|vp| vp.view != view);
+            }
             if let Some(ViewKind::Sheet { viewports, .. }) = e.view_mut(sheet_id).map(|v| &mut v.kind) {
                 let center = center.unwrap_or(paper * glam::DVec2::new(0.4, 0.55));
                 viewports.push(Viewport { view, center });

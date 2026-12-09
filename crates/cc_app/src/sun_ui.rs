@@ -20,7 +20,7 @@ use cc_core::sun::{
     Daylight, MAX_MINUTE, MAX_YEAR, MIN_YEAR, SunDate, SunInterval, SunMode, SunSettings, SunSite, UTC_OFFSET_RANGE,
     days_in_month, view_forward,
 };
-use cc_core::{LevelId, ViewId, ViewKind};
+use cc_core::{LevelId, ViewId};
 use cc_engine::Ref;
 use cc_engine::commands::site::SiteSet;
 use cc_engine::commands::sun::{SunArg, SunPresetDelete, SunPresetRename, SunPresetSave};
@@ -28,9 +28,9 @@ use cc_engine::commands::views::ViewSet;
 use egui::{Context, DragValue, RichText, Ui};
 
 /// Width of the dialog's body.
-const WIDTH: f32 = 660.0;
+const WIDTH: f32 = 780.0;
 /// Width of the left column (mode and presets).
-const LEFT: f32 = 220.0;
+const LEFT: f32 = 250.0;
 /// Height of the preset list.
 const LIST_HEIGHT: f32 = 170.0;
 /// The year of the built-in presets when the view's sun has no date.
@@ -87,11 +87,12 @@ pub fn open_for(state: &mut AppState, view: ViewId) {
         return;
     }
     let had_sun = v.sun.is_some();
+    let v_kind = v.kind.clone();
     let clean = !state.session.doc.is_dirty();
     let edits = Edits::begin(state);
     let start = state.session.doc.undo_depth();
     if !had_sun {
-        set_sun(state, view, SunArg::default());
+        set_sun(state, view, default_arg(&v_kind));
     }
     let last_date = state.project().view(view).and_then(|v| v.sun.as_ref()).and_then(|s| date_of(&s.mode));
     state.dialogs.sun =
@@ -148,10 +149,27 @@ fn set_sun(state: &mut AppState, view: ViewId, arg: SunArg) -> bool {
     run(state, None, ViewSet { view: Ref::Id(view.0), sun: Some(Some(arg)), ..Default::default() })
 }
 
+/// What gives a view of `kind` without a sun its first one: the conventional
+/// sun casting shadows for elevations and sections, the default sun for the
+/// others (see [`SunSettings::default_for`]).
+fn default_arg(kind: &cc_core::ViewKind) -> SunArg {
+    let sun = SunSettings::default_for(kind);
+    match sun.mode.is_conventional() {
+        true => SunArg { mode: Some(CONVENTIONAL.into()), shadows: Some(sun.shadows), ..Default::default() },
+        false => SunArg::default(),
+    }
+}
+
+/// The mode name `view_set` takes for the conventional sun.
+const CONVENTIONAL: &str = "conventional";
+
 /// Change the view's sun as `f` changes a copy of it (`view_set`), in one
 /// undo step per `merge` key.
 fn edit_sun(state: &mut AppState, view: ViewId, merge: Option<u64>, f: impl FnOnce(&mut SunSettings)) -> bool {
-    crate::engine_edit::view(state, view, merge, |v| f(v.sun.get_or_insert_with(SunSettings::default)))
+    crate::engine_edit::view(state, view, merge, |v| {
+        let kind = v.kind.clone();
+        f(v.sun.get_or_insert_with(|| SunSettings::default_for(&kind)))
+    })
 }
 
 /// Another kind of sun: the engine starts it from its defaults keeping the date.
@@ -211,8 +229,67 @@ fn body(ui: &mut Ui, state: &mut AppState, d: &mut SunDialog) {
             right(ui, state, d.view);
         }
     });
-    ui.add_space(6.0);
+    ui.add_space(12.0);
     status(ui, state, d.view);
+}
+
+/// A kind of sun as a tile: its icon over its name, the chosen one in the accent.
+fn mode_tile(ui: &mut Ui, width: f32, name: &str, label: &str, on: bool) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(width, 62.0), egui::Sense::click());
+    let (fill, stroke) = if on {
+        (PALETTE.accent_soft, egui::Stroke::new(1.5, PALETTE.accent))
+    } else if r.hovered() {
+        (PALETTE.hover, egui::Stroke::new(1.0, PALETTE.border_strong))
+    } else {
+        (PALETTE.canvas, egui::Stroke::new(1.0, PALETTE.border))
+    };
+    ui.painter().rect(rect, 8.0, fill, stroke, egui::StrokeKind::Inside);
+    let icon = match name {
+        "lighting" => crate::icons::Icon::Render,
+        "still" => crate::icons::Icon::Sun,
+        _ => crate::icons::Icon::Schedule,
+    };
+    let tone = if on { PALETTE.accent_text } else { PALETTE.text_muted };
+    let icon_rect =
+        egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 20.0), egui::vec2(20.0, 20.0));
+    crate::icons::paint(ui.painter(), icon_rect, icon, tone);
+    let font = if on { egui::FontId::new(12.5, crate::theme::semibold()) } else { egui::FontId::proportional(12.5) };
+    let color = if on { PALETTE.accent_text } else { PALETTE.text };
+    ui.painter().text(
+        egui::pos2(rect.center().x, rect.bottom() - 15.0),
+        egui::Align2::CENTER_CENTER,
+        label,
+        font,
+        color,
+    );
+    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, label));
+    r
+}
+
+/// The sky as a half dome seen from the side: the horizon, the arc of
+/// altitudes and the sun where it stands (azimuth along the horizon,
+/// altitude up the arc), grey under the horizon.
+fn sky(ui: &mut Ui, azimuth: f64, altitude: f64, above: bool) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(150.0, 78.0), egui::Sense::hover());
+    let ground = rect.bottom() - 12.0;
+    let sky_rect = egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), ground));
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    let dome = painter.with_clip_rect(sky_rect.intersect(ui.clip_rect()));
+    let center = egui::pos2(rect.center().x, ground);
+    let radius = (rect.width() / 2.0 - 8.0).min(ground - rect.top() - 4.0);
+    dome.circle_filled(center, radius, PALETTE.accent_soft.gamma_multiply(0.7));
+    dome.circle_stroke(center, radius, egui::Stroke::new(1.0, PALETTE.accent.gamma_multiply(0.3)));
+    painter.hline(rect.left()..=rect.right(), ground, egui::Stroke::new(1.5, PALETTE.text_muted));
+    // East on the left, west on the right: x follows the sine of the azimuth from north.
+    let a = (azimuth as f32).to_radians();
+    let h = (altitude as f32).to_radians();
+    let x = center.x - a.sin() * radius * h.cos();
+    let y = ground - h.sin() * radius;
+    let sun = egui::pos2(x.clamp(rect.left() + 6.0, rect.right() - 6.0), y.min(rect.bottom() - 4.0));
+    let color = if above { egui::Color32::from_rgb(0xF2, 0xA9, 0x1E) } else { PALETTE.text_faint };
+    painter.line_segment([center, sun], egui::Stroke::new(1.0, color.gamma_multiply(0.6)));
+    painter.circle_filled(sun, 7.0, color);
+    painter.circle_stroke(sun, 10.0, egui::Stroke::new(1.0, color.gamma_multiply(0.5)));
 }
 
 /// The view's sun (the default when it has none yet).
@@ -231,19 +308,37 @@ fn date_of(mode: &SunMode) -> Option<SunDate> {
 
 fn left(ui: &mut Ui, state: &mut AppState, d: &mut SunDialog) {
     let Some(sun) = current(state, d.view) else { return };
-    section(ui, "sun-study", t!("sun-study"), |ui| {
-        crate::table::padded(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 4.0;
-            for name in SunMode::NAMES {
+    crate::settings::group(ui, &t!("sun-study"));
+    ui.add_space(4.0);
+    // The kinds of sun as tiles, two by two.
+    let names: Vec<&str> = SunMode::NAMES.to_vec();
+    for pair in names.chunks(2) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let width = ((ui.available_width() - 8.0) / 2.0).floor();
+            for name in pair {
                 let Some(mode) = SunMode::from_name(name) else { continue };
-                let on = sun.mode.name() == name;
-                if ui.radio(on, tr(mode.key())).clicked() && !on {
+                let on = sun.mode.name() == *name;
+                if mode_tile(ui, width, name, &tr(mode.key()), on).clicked() && !on {
                     set_mode(state, d, &sun.mode, name);
                 }
             }
         });
-    });
-    section(ui, "sun-presets", t!("sun-presets"), |ui| presets(ui, state, d, &sun));
+        ui.add_space(8.0);
+    }
+    {
+        let on = sun.mode.is_conventional();
+        let r = crate::settings::button(ui, !on, &t!("sun-conventional")).on_hover_text(t!("sun-conventional-tip"));
+        if r.clicked() {
+            if let Some(date) = date_of(&sun.mode) {
+                d.last_date = Some(date);
+            }
+            set_sun(state, d.view, SunArg { mode: Some(CONVENTIONAL.into()), frame: Some(0), ..Default::default() });
+        }
+    }
+    crate::settings::group(ui, &t!("sun-presets"));
+    ui.add_space(4.0);
+    presets(ui, state, d, &sun);
 }
 
 /// The built-in presets of a kind of sun (`SunMode::name`), dated in `year`.
@@ -323,24 +418,39 @@ fn presets(ui: &mut Ui, state: &mut AppState, d: &mut SunDialog, sun: &SunSettin
         .collect();
     let chosen = selected_preset(state, d, sun);
     let mut apply: Option<(SunMode, Option<String>)> = None;
-    egui::ScrollArea::vertical().id_salt("sun-presets").max_height(LIST_HEIGHT).auto_shrink([false, false]).show(
-        ui,
-        |ui| {
-            for (name, mode) in &builtins {
-                if ui.selectable_label(*mode == sun.mode, name).clicked() {
-                    apply = Some((mode.clone(), None));
+    crate::settings::card(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt("sun-presets").max_height(LIST_HEIGHT).auto_shrink([false, true]).show(
+            ui,
+            |ui| {
+                let count = builtins.len() + own.len();
+                let rows = builtins.iter().map(|(n, m)| (n, m, *m == sun.mode, false));
+                let rows = rows.chain(own.iter().map(|(n, m)| (n, m, chosen.as_ref() == Some(n), true)));
+                for (i, (name, mode, on, mine)) in rows.enumerate() {
+                    let (_, r) = crate::settings::card_row(ui, ("sun-preset", i), 34.0, on, i + 1 == count, |ui| {
+                        let icon = if mine { crate::icons::Icon::Save } else { crate::icons::Icon::Sun };
+                        let (rect, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                        let tone = if on { PALETTE.accent_text } else { PALETTE.text_muted };
+                        crate::icons::paint(ui.painter(), rect, icon, tone);
+                        // Painted: the row itself carries the name (one node per preset).
+                        let font = if on {
+                            egui::FontId::new(13.0, crate::theme::semibold())
+                        } else {
+                            egui::FontId::proportional(13.0)
+                        };
+                        let color = if on { PALETTE.accent_text } else { PALETTE.text };
+                        let galley = ui.painter().layout_no_wrap(name.clone(), font, color);
+                        let (rect, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
+                        ui.painter().galley(rect.min, galley, color);
+                    });
+                    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, name));
+                    if r.clicked() {
+                        apply = Some((mode.clone(), mine.then(|| name.clone())));
+                    }
                 }
-            }
-            if !own.is_empty() {
-                ui.separator();
-            }
-            for (name, mode) in &own {
-                if ui.selectable_label(chosen.as_ref() == Some(name), name).clicked() {
-                    apply = Some((mode.clone(), Some(name.clone())));
-                }
-            }
-        },
-    );
+            },
+        );
+    });
+    ui.add_space(6.0);
     if let Some((mode, name)) = apply {
         apply_mode(state, d.view, mode);
         d.picked = name;
@@ -467,7 +577,7 @@ fn right(ui: &mut Ui, state: &mut AppState, id: ViewId) {
             }
         }
         ui.add_space(6.0);
-        common_rows(ui, state, id, &sun, matches!(view.kind, ViewKind::ThreeD { .. }));
+        common_rows(ui, state, id, &sun);
     });
 }
 
@@ -853,8 +963,10 @@ fn lighting_rows(ui: &mut Ui, state: &mut AppState, id: ViewId, azimuth: f64, al
     }
 }
 
-/// What every kind of sun has: the sun path, shadows and the ground plane.
-fn common_rows(ui: &mut Ui, state: &mut AppState, id: ViewId, sun: &SunSettings, three_d: bool) {
+/// What every kind of sun has: the sun path, shadows (cast in 3D views and,
+/// in the styles that fill faces with more than white, in plans, elevations
+/// and sections) and the ground plane.
+fn common_rows(ui: &mut Ui, state: &mut AppState, id: ViewId, sun: &SunSettings) {
     let label = t!("sun-show-path");
     let mut path = sun.show_path;
     if row(ui, &label, |ui| check(ui, &mut path, &label)).changed() {
@@ -862,12 +974,7 @@ fn common_rows(ui: &mut Ui, state: &mut AppState, id: ViewId, sun: &SunSettings,
     }
     let label = t!("sun-shadows");
     let mut shadows = sun.shadows;
-    let r = row(ui, &label, |ui| {
-        ui.add_enabled_ui(three_d, |ui| check(ui, &mut shadows, &label))
-            .inner
-            .on_disabled_hover_text(t!("sun-shadows-3d"))
-    });
-    if r.changed() {
+    if row(ui, &label, |ui| check(ui, &mut shadows, &label)).changed() {
         edit_sun(state, id, None, |s| s.shadows = shadows);
     }
     let levels: Vec<(LevelId, String, f64)> =
@@ -893,6 +1000,41 @@ fn common_rows(ui: &mut Ui, state: &mut AppState, id: ViewId, sun: &SunSettings,
     if wanted != ground {
         edit_sun(state, id, None, |s| s.ground = wanted);
     }
+    shading_rows(ui, state, id);
+}
+
+/// The view's shading: the *Ambient light* and *Shadow intensity* rows, as
+/// percentages, each drag one undo step (`view_set` `shading`).
+fn shading_rows(ui: &mut Ui, state: &mut AppState, id: ViewId) {
+    use cc_core::ShadingSettings as S;
+    let Some(shading) = state.project().view(id).map(|v| v.shading) else { return };
+    let rows = [
+        ("ambient", t!("prop-ambient-light"), shading.ambient, S::MIN_AMBIENT..=S::MAX_AMBIENT),
+        ("shadow", t!("prop-shadow-intensity"), shading.shadow, S::MIN_SHADOW..=S::MAX_SHADOW),
+    ];
+    for (field, label, value, range) in rows {
+        let mut pct = (value * 100.0).round();
+        let range = (range.start() * 100.0)..=(range.end() * 100.0);
+        let r = row(ui, &label, |ui| {
+            let r = ui.add(DragValue::new(&mut pct).range(range).speed(0.5).max_decimals(0).suffix(" %"));
+            // Reported by its row's label (the label itself is painted).
+            let (enabled, shown, name) = (ui.is_enabled(), pct, label.clone());
+            r.widget_info(|| {
+                let mut info = egui::WidgetInfo::drag_value(enabled, shown);
+                info.label = Some(name.clone());
+                info
+            });
+            r
+        });
+        let new = pct / 100.0;
+        if r.changed() && (new - value).abs() > 1e-9 {
+            crate::engine_edit::view(state, id, Some(key((id.0, "shading", field))), |v| match field {
+                "ambient" => v.shading.ambient = new,
+                _ => v.shading.shadow = new,
+            });
+        }
+        done(state, r.drag_stopped() || r.lost_focus());
+    }
 }
 
 /// Where the sun stands now, and when it rises and sets that day.
@@ -913,40 +1055,58 @@ fn status(ui: &mut Ui, state: &AppState, id: ViewId) {
         };
         text = format!("{text} · {day}");
     }
-    ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(text).color(PALETTE.text_muted));
-        if sun.mode.is_dated() && !now.above_horizon {
-            ui.label(RichText::new(format!("· {}", t!("sun-below-horizon"))).color(PALETTE.warning));
-        }
-    });
+    let below = sun.mode.is_dated() && !now.above_horizon;
+    egui::Frame::new().fill(PALETTE.surface).corner_radius(8).inner_margin(egui::Margin::symmetric(12, 8)).show(
+        ui,
+        |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                sky(ui, now.azimuth, now.altitude, !below);
+                ui.add_space(8.0);
+                ui.vertical(|ui| {
+                    ui.add_space(14.0);
+                    ui.add(egui::Label::new(RichText::new(text).color(PALETTE.text)).wrap());
+                    if below {
+                        ui.label(RichText::new(t!("sun-below-horizon")).color(PALETTE.warning));
+                    }
+                });
+            });
+        },
+    );
 }
 
 // ---------------------------------------------------------------- properties
 
 /// The sun rows of a view's graphics section: the *Sun* button (it opens
-/// the dialog) and, when the view has a sun, the sun path and shadows.
+/// the dialog), when the view has a sun the sun path and shadows, and the
+/// view's shading (ambient light and shadow intensity).
 pub fn view_rows(ui: &mut Ui, state: &mut AppState, id: ViewId) {
     let Some(view) = state.project().view(id).cloned() else { return };
     if !view.kind.takes_sun() {
         return;
     }
-    let text = view.sun.as_ref().map_or_else(|| t!("sun-none"), |s| tr(s.mode.key()));
+    let text = view.sun.as_ref().map_or_else(|| t!("sun-none"), |s| mode_label(&s.mode));
     if row(ui, &t!("prop-sun"), |ui| ui.button(text).clicked()) {
         open_for(state, id);
     }
-    let Some(sun) = view.sun else { return };
-    let label = t!("prop-sun-path");
-    let mut path = sun.show_path;
-    if row(ui, &label, |ui| check(ui, &mut path, &label)).changed() {
-        edit_sun(state, id, None, |s| s.show_path = path);
-    }
-    if matches!(view.kind, ViewKind::ThreeD { .. }) {
+    if let Some(sun) = view.sun {
+        let label = t!("prop-sun-path");
+        let mut path = sun.show_path;
+        if row(ui, &label, |ui| check(ui, &mut path, &label)).changed() {
+            edit_sun(state, id, None, |s| s.show_path = path);
+        }
         let label = t!("sun-shadows");
         let mut shadows = sun.shadows;
         if row(ui, &label, |ui| check(ui, &mut shadows, &label)).changed() {
             edit_sun(state, id, None, |s| s.shadows = shadows);
         }
     }
+    shading_rows(ui, state, id);
+}
+
+/// The name of a kind of sun, the conventional sun by its own.
+fn mode_label(mode: &SunMode) -> String {
+    if mode.is_conventional() { t!("sun-conventional") } else { tr(mode.key()) }
 }
 
 #[cfg(test)]

@@ -111,11 +111,24 @@ pub enum ScheduleField {
     BoltCount,
     /// Bolt diameter of a connection.
     BoltDiameter,
+    /// Inside diameter of a pipe (its series row's, else its type's own).
+    InsideDiameter,
+    /// The pipe series of a pipe's type.
+    Series,
+    /// The size of a pipe in its series (`"25 mm"`, `"1/2\""`).
+    Size,
     /// How many elements the row stands for (1, or the group's when rows are not itemized).
     Count,
 }
 
 impl ScheduleField {
+    /// The field named `name` as written in files (`Width`, `FireRating`).
+    pub fn from_name(name: &str) -> Option<ScheduleField> {
+        use serde::de::IntoDeserializer;
+        let de: serde::de::value::StrDeserializer<'_, serde::de::value::Error> = name.into_deserializer();
+        ScheduleField::deserialize(de).ok()
+    }
+
     /// Translation key of the column header.
     pub fn key(self) -> &'static str {
         match self {
@@ -181,6 +194,9 @@ impl ScheduleField {
             ScheduleField::CutVolume => "col-cut-volume",
             ScheduleField::FillVolume => "col-fill-volume",
             ScheduleField::CableLength => "col-cable-length",
+            ScheduleField::InsideDiameter => "col-inside-diameter",
+            ScheduleField::Series => "col-pipe-series",
+            ScheduleField::Size => "col-pipe-size",
             ScheduleField::ConnectionKind => "col-connection-kind",
             ScheduleField::PlateMass => "col-plate-mass",
             ScheduleField::BoltCount => "col-bolt-count",
@@ -228,6 +244,7 @@ impl ScheduleField {
             Category::Door => &[F::Width, F::Height, F::Sill, F::Host, F::ComponentName],
             Category::Window => &[F::Width, F::Height, F::Sill, F::Host, F::ComponentName],
             Category::Niche => &[F::Width, F::Height, F::Sill, F::Host, F::ComponentName, F::Volume],
+            Category::WallOpening => &[F::Width, F::Height, F::Sill, F::Host, F::ComponentName],
             Category::Floor | Category::Ceiling => &[F::Thickness, F::Area, F::Perimeter, F::Volume],
             Category::Roof => &[
                 F::Thickness,
@@ -258,6 +275,7 @@ impl ScheduleField {
             Category::Railing => &[F::Length, F::Height],
             Category::Sweep => &[F::Length, F::Volume],
             Category::Shaft => &[F::Area, F::Height],
+            Category::InteriorMarker => &[],
             Category::SteelBuilding => &[],
             Category::Truss => &[],
             Category::Bracing => &[],
@@ -267,7 +285,17 @@ impl ScheduleField {
             }
             Category::Topography => &[F::Area, F::Volume, F::Material, F::CutVolume, F::FillVolume],
             Category::Pad => &[F::Elevation, F::Area, F::CutVolume, F::FillVolume],
-            Category::Pipe => &[F::Diameter, F::Length, F::System, F::Slope, F::Material],
+            Category::Pipe => &[
+                F::Diameter,
+                F::InsideDiameter,
+                F::Series,
+                F::Size,
+                F::Length,
+                F::CutLength,
+                F::System,
+                F::Slope,
+                F::Material,
+            ],
             Category::Conduit => &[F::Diameter, F::Length, F::System, F::Material],
             Category::CableTray => &[F::Width, F::Height, F::Length, F::System, F::Material],
             Category::Valve => &[F::Host, F::Diameter, F::System, F::Material],
@@ -301,6 +329,7 @@ impl ScheduleField {
                 ];
             }
             Category::Grid
+            | Category::Level
             | Category::Dimension
             | Category::Text
             | Category::DetailLine
@@ -309,6 +338,11 @@ impl ScheduleField {
             | Category::DetailComponent
             | Category::LevelMark
             | Category::BarTag
+            | Category::Tag
+            | Category::ViewMark
+            | Category::SectionMark
+            | Category::ElevationMark
+            | Category::CalloutMark
             | Category::CadImport
             | Category::TitleBlock => {
                 return Vec::new();
@@ -335,6 +369,7 @@ impl ScheduleField {
             Category::Door => vec![F::Mark, F::Type, F::Width, F::Height, F::Level, F::Host, F::Comments],
             Category::Window => vec![F::Mark, F::Type, F::Width, F::Height, F::Sill, F::Level, F::Host, F::Comments],
             Category::Niche => vec![F::Mark, F::Type, F::Width, F::Height, F::Sill, F::Volume, F::Level, F::Host],
+            Category::WallOpening => vec![F::Mark, F::Type, F::Width, F::Height, F::Sill, F::Level, F::Host],
             Category::Floor | Category::Ceiling | Category::Roof => {
                 vec![F::Mark, F::Type, F::Level, F::Area, F::Perimeter, F::Volume]
             }
@@ -360,6 +395,7 @@ impl ScheduleField {
             Category::Room => vec![F::Number, F::Name, F::Level, F::Area, F::Perimeter],
             Category::Mass => vec![F::Mark, F::Type, F::Level, F::Height, F::FloorCount, F::FloorArea, F::Volume],
             Category::Shaft => vec![F::Mark, F::Type, F::Level, F::Area, F::Height],
+            Category::InteriorMarker => Vec::new(),
             Category::SteelBuilding => Vec::new(),
             Category::Truss => Vec::new(),
             Category::Bracing => Vec::new(),
@@ -370,6 +406,7 @@ impl ScheduleField {
             Category::Topography => vec![F::Mark, F::Type, F::Level, F::Area, F::Volume],
             Category::Pad => vec![F::Mark, F::Type, F::Level, F::Elevation, F::Area, F::CutVolume, F::FillVolume],
             Category::Grid
+            | Category::Level
             | Category::Dimension
             | Category::Text
             | Category::DetailLine
@@ -378,6 +415,11 @@ impl ScheduleField {
             | Category::DetailComponent
             | Category::LevelMark
             | Category::BarTag
+            | Category::Tag
+            | Category::ViewMark
+            | Category::SectionMark
+            | Category::ElevationMark
+            | Category::CalloutMark
             | Category::CadImport
             | Category::TitleBlock => Vec::new(),
         }

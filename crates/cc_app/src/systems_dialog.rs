@@ -243,10 +243,10 @@ pub fn sizing(ctx: &Context, state: &mut AppState) {
                 }
                 for c in &circuits {
                     ui.label(c["code"].as_str().unwrap_or(""));
-                    ui.label(format!("{} VA", n(&c["power_va"], 0)));
-                    ui.label(format!("{} A", n(&c["current_a"], 1)));
-                    ui.label(format!("{} A", n(&c["breaker_a"], 0)));
-                    ui.label(format!("{} mm²", n(&c["conductor_mm2"], 1)));
+                    ui.label(format!("{} {}", n(&c["power_va"], 0), cc_views::format::unit_symbol("VA")));
+                    ui.label(format!("{} {}", n(&c["current_a"], 1), cc_views::format::unit_symbol("A")));
+                    ui.label(format!("{} {}", n(&c["breaker_a"], 0), cc_views::format::unit_symbol("A")));
+                    ui.label(format!("{} {}", n(&c["conductor_mm2"], 1), cc_views::format::unit_symbol("mm²")));
                     ui.label(if c["length_m"].is_null() {
                         "–".into()
                     } else {
@@ -302,7 +302,28 @@ fn fittings(ui: &mut Ui, state: &mut AppState) {
             let sizes: Vec<String> =
                 r["diameters_mm"].as_array().into_iter().flatten().map(|d| format!("Ø{d}")).collect();
             ui.label(system);
-            ui.label(format!("{kind}{angle}"));
+            // A fitting of a pipe series' catalog by its name; one the series
+            // does not sell marked, with the reason.
+            match (r["name"].as_str(), r["missing"].as_bool()) {
+                (_, Some(true)) => {
+                    let reason = r["reason"].as_str().unwrap_or_default().to_string();
+                    ui.label(RichText::new(format!("⚠ {kind}{angle}")).color(PALETTE.danger)).on_hover_text(reason);
+                }
+                (Some(name), _) => {
+                    let pieces: Vec<&str> =
+                        r["pieces"].as_array().into_iter().flatten().filter_map(|p| p["name"].as_str()).collect();
+                    let label = ui.label(name);
+                    if pieces.len() > 1 {
+                        label.on_hover_text(pieces.join(
+                            "
+",
+                        ));
+                    }
+                }
+                _ => {
+                    ui.label(format!("{kind}{angle}"));
+                }
+            }
             ui.label(sizes.join(" × "));
             ui.label(r["count"].to_string());
             ui.end_row();
@@ -393,8 +414,8 @@ fn loads(ui: &mut Ui, state: &mut AppState) {
             ui.label(r["code"].as_str().unwrap_or(""));
             ui.label(r["name"].as_str().unwrap_or(""));
             ui.label(r["devices"].to_string());
-            ui.label(format!("{} VA", number(&r["power_va"], 0)));
-            ui.label(format!("{} A", number(&r["current_a"], 1)));
+            ui.label(format!("{} {}", number(&r["power_va"], 0), cc_views::format::unit_symbol("VA")));
+            ui.label(format!("{} {}", number(&r["current_a"], 1), cc_views::format::unit_symbol("A")));
             ui.end_row();
         }
     });

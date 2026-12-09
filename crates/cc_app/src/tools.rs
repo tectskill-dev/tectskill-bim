@@ -1,7 +1,7 @@
 //! Modeling tools: selection, walls, hosted openings, sketches, sections,
 //! rooms, grids and dimensions.
 
-use crate::paint::{HIGHLIGHT, PREVIEW, PaintOptions, Xf, paint_drawing};
+use crate::paint::{HIGHLIGHT, PREVIEW, PaintOptions, PlanScreen, Xf, paint_drawing};
 use crate::state::AppState;
 use crate::t;
 use cc_core::{
@@ -33,6 +33,9 @@ pub enum Tool {
     Section,
     /// Draw a callout's rectangle in a plan, section or elevation.
     Callout,
+    /// Place an interior elevation marker in a space of a floor plan (see
+    /// [`crate::interior_ui`]).
+    InteriorElevation,
     /// Draw detail lines in the active 2D view (mode and style in
     /// `AppState::detail`, see [`crate::detail_ui`]).
     DetailLine,
@@ -127,11 +130,18 @@ pub enum Tool {
     JoinGeometry {
         unjoin: bool,
     },
+    /// Pick a roof (a wing or bay), then the roof it meets, to join them
+    /// (the first pick is kept in `interaction.targets`).
+    JoinRoof,
     /// Click the roof, ceiling or floor the selected walls' tops attach to
     /// (the walls are kept in `interaction.targets`).
     AttachTop,
     /// Place the clipboard with a click.
     Paste,
+    /// Place copies of a group with clicks (see [`crate::group_ui`]).
+    PlaceGroup {
+        group: cc_core::GroupId,
+    },
     /// Pick an element, then click others to give them its type.
     MatchType,
     /// Place text notes (options in `AppState::text_options`).
@@ -165,6 +175,11 @@ pub enum Tool {
     Paint {
         remove: bool,
     },
+    /// Pick an element (or, with `point`, a point in a plan) for a field of
+    /// a plugin command's form, hidden meanwhile (see [`crate::plugin_form`]).
+    Pick {
+        point: bool,
+    },
 }
 
 impl Tool {
@@ -191,6 +206,7 @@ impl Tool {
             Tool::Wall { .. } => "tool-wall",
             Tool::Hosted { category: Category::Door, .. } => "tool-door",
             Tool::Hosted { category: Category::Niche, .. } => "tool-niche",
+            Tool::Hosted { category: Category::WallOpening, .. } => "tool-wall-opening",
             Tool::Hosted { .. } => "tool-window",
             Tool::Sketch { category: Category::Ceiling, .. } => "tool-ceiling",
             Tool::Sketch { category: Category::Roof, .. } => "tool-roof",
@@ -202,6 +218,7 @@ impl Tool {
             Tool::Sketch { .. } => "tool-floor",
             Tool::Section => "tool-section",
             Tool::Callout => "tool-callout",
+            Tool::InteriorElevation => "tool-interior-elevation",
             Tool::Room { .. } => "tool-room",
             Tool::Grid { .. } => "tool-grid",
             Tool::Dimension { mode, .. } => mode.key(),
@@ -236,13 +253,17 @@ impl Tool {
             Tool::Measure => "tool-measure",
             Tool::JoinGeometry { unjoin: false } => "tool-join-geometry",
             Tool::JoinGeometry { unjoin: true } => "tool-unjoin-geometry",
+            Tool::JoinRoof => "tool-join-roof",
             Tool::AttachTop => "tool-attach-top",
             Tool::Paste => "action-paste",
+            Tool::PlaceGroup { .. } => "action-place-group",
             Tool::MatchType => "tool-match-type",
             Tool::Demolish => "tool-demolish",
             Tool::CurtainGrid => "tool-curtain-grid",
             Tool::Paint { remove: false } => "tool-paint",
             Tool::Paint { remove: true } => "tool-remove-paint",
+            Tool::Pick { point: false } => "tool-pick-element",
+            Tool::Pick { point: true } => "tool-pick-point",
             Tool::Text { .. } => "tool-text",
             Tool::DetailLine => "tool-detail-line",
             Tool::LevelMark { .. } => "tool-level-mark",
@@ -347,6 +368,40 @@ impl Tool {
         }
     }
 
+    /// The tool that draws another element like `e` (*Create Similar*,
+    /// #405): its category's tool with its type (a foundation slab's
+    /// sketch, a dimension's kind). `None` for elements that are not drawn
+    /// with a tool.
+    pub fn similar(project: &Project, e: &cc_core::Element) -> Option<Tool> {
+        use cc_core::{DimensionKind, ElementKind, FoundationKind, TypeData};
+        let category = e.category();
+        let type_id = e.type_id;
+        project.element_type(type_id)?;
+        let tool = match (&e.kind, category) {
+            (ElementKind::Foundation(_), _) => match project.element_type(type_id).map(|t| &t.data) {
+                Some(TypeData::Foundation { kind: FoundationKind::Slab, .. }) => {
+                    Tool::Sketch { category: Category::Foundation, type_id }
+                }
+                Some(TypeData::Foundation { .. }) => Tool::Footing { type_id },
+                _ => return None,
+            },
+            (ElementKind::Dimension(d), _) => {
+                let mode = match d.kind {
+                    DimensionKind::Aligned => DimensionMode::Aligned,
+                    DimensionKind::Linear { .. } => DimensionMode::Linear,
+                    DimensionKind::Ordinate { .. } => DimensionMode::Ordinate,
+                    DimensionKind::Angular { .. } => DimensionMode::Angular,
+                    DimensionKind::Radial => DimensionMode::Radial,
+                    DimensionKind::Diameter => DimensionMode::Diameter,
+                };
+                Tool::Dimension { type_id, mode }
+            }
+            _ => Tool::for_category(project, category)?.with_type(type_id),
+        };
+        // A tool of another category is no match.
+        tool.category().is_none_or(|c| c == category).then_some(tool)
+    }
+
     /// Tool for creating elements of `category` with its default type
     /// (foundations: a pad footing with the first pad type).
     pub fn for_category(project: &Project, category: Category) -> Option<Tool> {
@@ -360,7 +415,9 @@ impl Tool {
         let type_id = project.default_type(category)?;
         Some(match category {
             Category::Wall => Tool::Wall { type_id },
-            Category::Door | Category::Window | Category::Niche => Tool::Hosted { category, type_id },
+            Category::Door | Category::Window | Category::Niche | Category::WallOpening => {
+                Tool::Hosted { category, type_id }
+            }
             Category::Floor
             | Category::Ceiling
             | Category::Roof
@@ -390,14 +447,22 @@ impl Tool {
             Category::DetailLine => Tool::DetailLine,
             Category::LevelMark => Tool::LevelMark { type_id },
             Category::DetailComponent => Tool::DetailComponent { type_id },
-            // Imported, not drawn; bar tags are placed by their command.
+            // Imported, not drawn; bar tags are placed by their command;
+            // levels are made in the levels dialog.
             Category::BarTag
+            | Category::Level
+            | Category::Tag
+            | Category::ViewMark
+            | Category::SectionMark
+            | Category::ElevationMark
+            | Category::CalloutMark
             | Category::CadImport
             | Category::TitleBlock
             | Category::SteelBuilding
             | Category::Truss
             | Category::Bracing
             | Category::Connection
+            | Category::InteriorMarker
             | Category::WallFraming => return None,
             // Made with their caps or by commands.
             Category::Pile => return None,
@@ -467,6 +532,12 @@ pub enum Drag {
         id: ElementId,
         which: u8,
     },
+    /// A point a spline wall passes through (its `knot`-th, between its
+    /// ends): it moves with its handles.
+    Knot {
+        id: ElementId,
+        knot: usize,
+    },
     /// The curvature handle of an arc wall from `a` to `b`: the arc passes through the cursor.
     Bend {
         id: ElementId,
@@ -481,6 +552,32 @@ pub enum Drag {
     /// The tag of an element, as drawn when the drag started.
     Tag {
         tag: cc_views::TagHandle,
+        start: DVec2,
+    },
+    /// The grip that turns the tag of a selected element.
+    TagRotate {
+        tag: cc_views::TagHandle,
+    },
+    /// The label of a fitting in a services plan, as drawn when the drag started.
+    FittingTag {
+        tag: cc_views::FittingTagHandle,
+        start: DVec2,
+    },
+    /// A grid's bubble, as drawn when the drag started.
+    Bubble {
+        bubble: cc_views::BubbleHandle,
+        start: DVec2,
+    },
+    /// A head of a level in an elevation or a section, as drawn when the
+    /// drag started (see [`crate::level_head_ui`]).
+    LevelHead {
+        level: LevelId,
+        head: cc_views::LevelHeadHandle,
+        start: DVec2,
+    },
+    /// An elevation's marker in a floor plan, as drawn when the drag started.
+    Mark {
+        mark: cc_views::MarkHandle,
         start: DVec2,
     },
     /// A section's mark in a plan: the whole mark, an end or a piece of
@@ -584,6 +681,9 @@ pub struct Interaction {
     /// Sketch points.
     pub points: Vec<DVec2>,
     pub flip_hand: bool,
+    /// The wall tool draws walls with their sides swapped: the exterior on
+    /// the right of the line drawn (Space while drawing).
+    pub wall_flip: bool,
     pub drag: Option<Drag>,
     /// Elements a transform tool acts on (the selection when it started).
     pub targets: Vec<ElementId>,
@@ -607,6 +707,18 @@ pub struct Interaction {
     pub chain: Vec<ChainStep>,
     /// Segments taken back, latest last, for redo.
     pub chain_redo: Vec<ChainStep>,
+    /// The tag (or grid bubbles) a context menu was opened on: the view and the element.
+    pub tag_menu: Option<(ViewId, ElementId)>,
+    /// The fitting label a context menu was opened on: the view and the fitting's key.
+    pub fitting_menu: Option<(ViewId, String)>,
+    /// The level a context menu was opened on in an elevation or a section: the view and the level.
+    pub level_menu: Option<(ViewId, LevelId)>,
+    /// The view whose right-click menu of the selection (or of the view) is open (see [`crate::context_menu`]).
+    pub element_menu: Option<ViewId>,
+    /// The view whose right-click menu of the active tool is open (see [`crate::context_menu::tool`]).
+    pub tool_menu: Option<ViewId>,
+    /// Tab cycling the Select tool's pre-selection (issue #406).
+    pub tab: crate::preselect::TabCycle,
 }
 
 /// Where a chain stands: its anchor, the direction angles are measured
@@ -837,8 +949,27 @@ pub(crate) fn snap_at(
     {
         crate::snaps::drawing_snap(&drawing, raw, SNAP_PX / scale * 1.5, &mut cad);
     }
+    snap_on_level(state, level, raw, anchor, extra, scale, ortho, &cad)
+}
+
+/// [`snap_at`] with the snap features `cad` in place of those of the active
+/// view's drawing: what a tool drawing on a level's plane in a 3D view
+/// snaps to (the level's model points, the acquired ones, angles and
+/// rounded lengths), where the view draws no plan.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn snap_on_level(
+    state: &mut AppState,
+    level: Option<LevelId>,
+    raw: DVec2,
+    anchor: Option<DVec2>,
+    extra: &[DVec2],
+    scale: f64,
+    ortho: bool,
+    cad: &cc_core::cad::CadSnap,
+) -> Snap {
+    let on = state.prefs.snaps.effective();
     let model = model_snaps_cached(state, level);
-    let s = snap_with(&model, raw, anchor, extra, &state.interaction.tracked, scale, ortho, &cad, &on);
+    let s = snap_with(&model, raw, anchor, extra, &state.interaction.tracked, scale, ortho, cad, &on);
     if matches!(s.kind, SnapKind::Endpoint | SnapKind::Midpoint | SnapKind::Center) {
         let tracked = &mut state.interaction.tracked;
         tracked.retain(|p| p.distance(s.point) > 1e-9);
@@ -848,7 +979,8 @@ pub(crate) fn snap_at(
     s
 }
 
-const SNAP_PX: f64 = 10.0;
+/// Snap distance on screen, points.
+pub(crate) const SNAP_PX: f64 = 10.0;
 
 /// Snap features of the imported drawings and detail lines shown in the
 /// active view near `raw`, and of the lines of its underlay (the other
@@ -1029,9 +1161,11 @@ fn model_snaps(project: &Project, geom: &ModelGeometry, level: Option<LevelId>) 
         if let Some(w) = e.as_wall() {
             ends.extend([w.start, w.end]);
             mids.push(w.point_at(w.length() * 0.5));
-            match w.arc() {
-                Some(a) => arcs.push(a),
-                None => lines.push((w.start, w.end)),
+            match (w.spline_path(), w.arc()) {
+                // A spline wall's location line: its chords.
+                (Some(path), _) => lines.extend(path.points().windows(2).map(|c| (c[0], c[1]))),
+                (None, Some(a)) => arcs.push(a),
+                (None, None) => lines.push((w.start, w.end)),
             }
         } else if let ElementKind::Beam(b) = &e.kind
             && let Some(a) = b.arc()
@@ -1087,16 +1221,12 @@ fn model_snaps(project: &Project, geom: &ModelGeometry, level: Option<LevelId>) 
             lines.extend(r.path.windows(2).map(|w| (w[0], w[1])));
         } else if let ElementKind::Sweep(sw) = &e.kind {
             ends.extend_from_slice(&sw.path);
-            lines.extend(sw.path.windows(2).map(|w| (w[0], w[1])));
-            if sw.closed
-                && let (Some(a), Some(b)) = (sw.path.last(), sw.path.first())
-            {
-                lines.push((*a, *b));
-            }
+            // The straight segments (an arc's chord is no line of the path).
+            lines.extend(sw.segments().into_iter().filter(|(_, _, arc)| arc.is_none()).map(|(a, b, _)| (a, b)));
         }
         // Outlines as the plan draws them: corners are endpoints, edges lines.
         let outlines: Vec<Vec<DVec2>> = match (&e.kind, project.element_type(e.type_id).map(|t| &t.data)) {
-            (ElementKind::Wall(_), _) => geom.walls.get(&e.id).filter(|w| w.arc.is_none()).map(|w| vec![w.footprint()]),
+            (ElementKind::Wall(_), _) => geom.walls.get(&e.id).filter(|w| !w.is_curved()).map(|w| vec![w.footprint()]),
             // Corners of the section without its radii (round sections have none).
             (ElementKind::Column(c), Some(data @ cc_core::TypeData::Column { .. })) => {
                 project.type_section_without_radii(data).filter(|s| !s.curved).map(|s| {
@@ -1308,12 +1438,12 @@ fn closed_edges(pts: &[DVec2]) -> impl Iterator<Item = (DVec2, DVec2)> + '_ {
     let n = pts.len();
     (0..if n > 2 { n } else { n.saturating_sub(1) }).filter_map(move |i| Some((*pts.get(i)?, *pts.get((i + 1) % n)?)))
 }
-pub(crate) fn draw_snap(painter: &Painter, xf: &Xf, s: Snap) {
-    let c = xf.to_screen(s.point);
+pub(crate) fn draw_snap(painter: &Painter, xf: &impl PlanScreen, s: Snap) {
+    let Some(c) = xf.screen(s.point) else { return };
     let stroke = Stroke::new(1.5, PREVIEW);
     for (from, to) in s.guides.iter().flatten() {
         // Extend the guide a little past the snapped point.
-        let (a, b) = (xf.to_screen(*from), xf.to_screen(*to));
+        let Some((a, b)) = xf.line(*from, *to) else { continue };
         let past = b + (b - a).normalized() * 40.0;
         painter.extend(egui::Shape::dashed_line(&[a, past], Stroke::new(1.0, TEMP_DIM.gamma_multiply(0.7)), 6.0, 4.0));
         painter.circle_stroke(a, 3.0, Stroke::new(1.0, TEMP_DIM));
@@ -1425,7 +1555,7 @@ pub(crate) fn temp_measure(painter: &Painter, xf: &Xf, a: DVec2, b: DVec2) -> (P
 /// arc with the angle to `reference` (the previous segment, or the X axis).
 pub(crate) fn temp_dimension(
     painter: &Painter,
-    xf: &Xf,
+    xf: &impl PlanScreen,
     a: DVec2,
     p: DVec2,
     reference: Option<DVec2>,
@@ -1443,23 +1573,26 @@ pub(crate) fn temp_dimension(
     let reference = reference.and_then(|r| r.try_normalize()).unwrap_or(DVec2::X);
     let angle = reference.angle_to(dir);
     let degrees = angle.to_degrees();
-    let radius_px = (len * xf.scale * 0.45).clamp(18.0, 70.0);
-    if (len * xf.scale < 30.0 || degrees.abs() < 0.5) && !typed.angle_active {
+    let scale = xf.ppm().max(1e-9);
+    let radius_px = (len * scale * 0.45).clamp(18.0, 70.0);
+    if (len * scale < 30.0 || degrees.abs() < 0.5) && !typed.angle_active {
         return;
     }
-    let radius = radius_px / xf.scale;
-    painter.extend(egui::Shape::dashed_line(
-        &[xf.to_screen(a), xf.to_screen(a + reference * radius * 1.25)],
-        thin,
-        4.0,
-        3.0,
-    ));
+    let radius = radius_px / scale;
+    if let Some((s0, s1)) = xf.line(a, a + reference * radius * 1.25) {
+        painter.extend(egui::Shape::dashed_line(&[s0, s1], thin, 4.0, 3.0));
+    }
     let steps = 24;
-    let arc: Vec<Pos2> = (0..=steps)
-        .map(|i| xf.to_screen(a + DVec2::from_angle(angle * i as f64 / steps as f64).rotate(reference) * radius))
+    let arc: Option<Vec<Pos2>> = (0..=steps)
+        .map(|i| xf.screen(a + DVec2::from_angle(angle * i as f64 / steps as f64).rotate(reference) * radius))
         .collect();
-    painter.add(egui::Shape::line(arc, thin));
-    let label_at = xf.to_screen(a + DVec2::from_angle(angle / 2.0).rotate(reference) * (radius + 14.0 / xf.scale));
+    if let Some(arc) = arc {
+        painter.add(egui::Shape::line(arc, thin));
+    }
+    let Some(label_at) = xf.screen(a + DVec2::from_angle(angle / 2.0).rotate(reference) * (radius + 14.0 / scale))
+    else {
+        return;
+    };
     let text =
         if typed.angle.is_empty() { format::angle(degrees.abs()) } else { format!("{}\u{b0} \u{23ce}", typed.angle) };
     dim_text(painter, label_at, text, 0.0, typed.angle_active);
@@ -1468,34 +1601,53 @@ pub(crate) fn temp_dimension(
 /// A temporary dimension line beside the segment from `a` to `p` (to its
 /// left, `side` further out) with its length, or the `typed` value;
 /// `active` marks the field typing goes to.
-pub(crate) fn dimension_line(painter: &Painter, xf: &Xf, a: DVec2, p: DVec2, typed: &str, active: bool, side: f64) {
+pub(crate) fn dimension_line(
+    painter: &Painter,
+    xf: &impl PlanScreen,
+    a: DVec2,
+    p: DVec2,
+    typed: &str,
+    active: bool,
+    side: f64,
+) {
     let len = a.distance(p);
     let Some(dir) = (p - a).try_normalize() else { return };
     let thin = Stroke::new(1.0, TEMP_DIM);
+    let scale = xf.ppm().max(1e-9);
+    let segment = |q0: DVec2, q1: DVec2, stroke: Stroke| {
+        if let Some((s0, s1)) = xf.line(q0, q1) {
+            painter.line_segment([s0, s1], stroke);
+        }
+    };
     // Dimension line, offset to the left of the segment.
     let n = dir.perp();
-    let offset = (side + 26.0 / xf.scale) * n;
-    let gap = n * (4.0 / xf.scale);
-    let over = n * (5.0 / xf.scale);
+    let offset = (side + 26.0 / scale) * n;
+    let gap = n * (4.0 / scale);
+    let over = n * (5.0 / scale);
     let (da, dp) = (a + offset, p + offset);
     for q in [a, p] {
-        painter.line_segment([xf.to_screen(q + n * side + gap), xf.to_screen(q + offset + over)], thin);
+        segment(q + n * side + gap, q + offset + over, thin);
     }
-    painter.line_segment([xf.to_screen(da), xf.to_screen(dp)], thin);
+    segment(da, dp, thin);
     // Architectural ticks.
-    let tick = (dir + n).normalize_or_zero() * (5.0 / xf.scale);
+    let tick = (dir + n).normalize_or_zero() * (5.0 / scale);
     for q in [da, dp] {
-        painter.line_segment([xf.to_screen(q - tick), xf.to_screen(q + tick)], Stroke::new(1.5, TEMP_DIM));
+        segment(q - tick, q + tick, Stroke::new(1.5, TEMP_DIM));
     }
     let unit = format::current().0.length.unit;
     let text = match (typed.is_empty(), unit.is_fractional()) {
         (true, _) => format::length(len),
         // Feet and inches carry their own marks.
         (false, true) => format!("{typed} \u{23ce}"),
-        (false, false) => format!("{typed} {} \u{23ce}", unit.symbol()),
+        (false, false) => format!("{typed} {} \u{23ce}", format::unit_symbol(unit.symbol())),
     };
-    let screen_dir = xf.to_screen(dp) - xf.to_screen(da);
-    let mid = xf.to_screen((da + dp) * 0.5) + (xf.to_screen(da + n) - xf.to_screen(da)).normalized() * 9.0;
+    let (Some(sa), Some(sp), Some(sm), Some(sn)) =
+        (xf.screen(da), xf.screen(dp), xf.screen((da + dp) * 0.5), xf.screen(da + n))
+    else {
+        return;
+    };
+    let screen_dir = sp - sa;
+    let mid = sm + (sn - sa).normalized() * 9.0;
     dim_text(painter, mid, text, screen_dir.y.atan2(screen_dir.x), active);
 }
 
@@ -1585,7 +1737,7 @@ pub fn handle(
     let is_plan = matches!(view.kind, ViewKind::FloorPlan { .. } | ViewKind::CeilingPlan { .. });
     let tool = state.tool.clone();
     match (&tool, view.level()) {
-        (Tool::Select, _) => select(ui, resp, painter, state, is_plan, xf, drawing),
+        (Tool::Select, _) => select(ui, resp, painter, state, is_plan, xf, drawing, Some(view.id)),
         // Matching types works in any 2D view.
         (Tool::MatchType, _) => crate::clipboard::match_type_tool(resp, painter, state, xf, drawing),
         // Demolishing works in plans, elevations and sections.
@@ -1601,6 +1753,7 @@ pub fn handle(
         // Joining geometry too (sections show it best).
         (Tool::JoinGeometry { unjoin }, _) => crate::modify::join_tool(resp, painter, state, xf, drawing, *unjoin),
         (Tool::AttachTop, _) => crate::modify::attach_tool(resp, painter, state, xf, drawing),
+        (Tool::JoinRoof, _) => crate::modify::roof_join_tool(resp, painter, state, xf, drawing),
         // Text notes too.
         (Tool::Text { type_id }, _) => {
             let px_per_mm = xf.scale * view.scale.max(1) as f64 / 1000.0;
@@ -1653,21 +1806,42 @@ pub fn handle(
                 if resp.clicked() {
                     state.message = t!("msg-plan-only");
                 }
-                select(ui, resp, painter, state, false, xf, drawing);
+                select(ui, resp, painter, state, false, xf, drawing, None);
             }
         }
+        // A plugin form's element is picked in any 2D view, its point in plans.
+        (Tool::Pick { point }, _) => crate::plugin_form::pick_tool(ui, resp, painter, state, view, *point, xf, drawing),
         // Faces are painted in 3D views.
         (Tool::Paint { .. }, _) => {
             if resp.clicked() {
                 state.message = t!("hint-paint-3d");
             }
-            select(ui, resp, painter, state, is_plan, xf, drawing);
+            select(ui, resp, painter, state, is_plan, xf, drawing, None);
+        }
+        // Pipes, conduits and cable trays are also drawn in sections and elevations.
+        (
+            Tool::Pipe { type_id }
+            | Tool::Conduit { type_id }
+            | Tool::CableTray { type_id }
+            | Tool::LightningConductor { type_id },
+            _,
+        ) if crate::run_section_ui::hosts(view) => {
+            let run = match tool {
+                Tool::Pipe { .. } => Run::Pipe,
+                Tool::Conduit { .. } => Run::Conduit,
+                Tool::CableTray { .. } => Run::Tray,
+                _ => Run::Conductor,
+            };
+            crate::run_section_ui::tool(ui, resp, painter, state, view, *type_id, run, xf, drawing);
         }
         (_, None) | (_, Some(_)) if !is_plan => {
             if resp.clicked() {
                 state.message = t!("msg-plan-only");
             }
-            select(ui, resp, painter, state, false, xf, drawing);
+            select(ui, resp, painter, state, false, xf, drawing, None);
+        }
+        (Tool::Wall { type_id }, Some(level)) if crate::wall_draw_ui::handles(state.wall_mode) => {
+            crate::wall_draw_ui::tool(ui, resp, painter, state, level, *type_id, xf, drawing)
         }
         (Tool::Wall { type_id }, Some(level)) => wall_tool(ui, resp, painter, state, level, *type_id, xf),
         (Tool::Hosted { category, type_id }, Some(level)) => {
@@ -1681,6 +1855,7 @@ pub fn handle(
             }
         }
         (Tool::Room { type_id }, Some(level)) => room_tool(resp, painter, state, level, *type_id, xf),
+        (Tool::InteriorElevation, Some(level)) => crate::interior_ui::tool(resp, painter, state, level, xf),
         (Tool::Grid { type_id }, Some(level)) => grid_tool(ui, resp, painter, state, level, *type_id, xf),
         (Tool::Column { type_id, .. }, Some(level)) => column_tool(ui, resp, painter, state, level, *type_id, xf),
         (Tool::Beam { type_id, .. }, Some(level)) => beam_tool(ui, resp, painter, state, level, *type_id, xf),
@@ -1714,6 +1889,9 @@ pub fn handle(
             Some(level),
         ) => crate::modify::handle(ui, resp, painter, state, level, xf, drawing, &tool),
         (Tool::Paste, Some(level)) => crate::clipboard::paste_tool(ui, resp, painter, state, view.id, level, xf),
+        (Tool::PlaceGroup { group }, Some(level)) => {
+            crate::group_ui::place_tool(ui, resp, painter, state, *group, view.id, level, xf);
+        }
         (Tool::Component { type_id }, Some(level)) => component_tool(ui, resp, painter, state, level, *type_id, xf),
         (Tool::Pipe { type_id }, Some(level)) => {
             segment_tool(ui, resp, painter, state, level, *type_id, Run::Pipe, xf);
@@ -1798,6 +1976,9 @@ pub struct MepOptions {
     /// Elevation a chain goes up or down to at its last point before the next
     /// run (a vertical run), set by changing the elevation while drawing.
     pub rise: Option<f64>,
+    /// In a section or elevation, how far along the view direction the chain
+    /// being drawn lies (`cc_views::Frame::depth`).
+    pub depth: Option<f64>,
 }
 
 /// The device kind of a component type, if it is an electrical device.
@@ -1878,6 +2059,45 @@ pub enum Run {
     Conductor,
 }
 
+/// The elevation above the level new runs of `run` take when none is set
+/// (pipes by the kind of `system`, conduits and trays by `level`).
+pub fn default_run_offset(
+    project: &Project,
+    run: Run,
+    system: Option<cc_core::SystemId>,
+    level: Option<LevelId>,
+) -> f64 {
+    let kind = system.and_then(|id| project.system(id)).map(|s| s.kind);
+    match (run, level) {
+        (Run::Pipe, _) => cc_engine::pipe_offset(project, kind),
+        (Run::Conduit, Some(level)) => cc_engine::conduit_offset(project, level),
+        (Run::Tray, Some(level)) => cc_engine::tray_offset(project, level),
+        // Conductors lie on the roof under them unless an elevation is given.
+        (Run::Conductor, _) => 0.0,
+        (_, None) => project.defaults().ceiling,
+    }
+}
+
+/// The elevation of a run of the tool's network at `p` (pipes of the tool's
+/// system, any conduit or any tray; risers of other floors included) nearest
+/// `wanted`, leaving out `skip`. Conductors follow the roof, so none.
+fn joined_at(
+    state: &AppState,
+    run: Run,
+    level: LevelId,
+    p: DVec2,
+    wanted: f64,
+    skip: Option<ElementId>,
+) -> Option<f64> {
+    let (category, system) = match run {
+        Run::Pipe => (Category::Pipe, state.mep.system),
+        Run::Conduit => (Category::Conduit, None),
+        Run::Tray => (Category::CableTray, None),
+        Run::Conductor => return None,
+    };
+    cc_engine::joined_offset_except(state.project(), level, p.to_array(), category, system, wanted, skip)
+}
+
 /// Clicks chain pipe, conduit, cable tray or lightning conductor runs: each ends where the next
 /// one starts, at the elevation the last one reached (a sloped drain keeps
 /// falling). A new elevation set while drawing makes a vertical run at the
@@ -1930,64 +2150,78 @@ fn segment_tool(
         state.interaction.anchor = Some(s.point);
         state.mep.chain = None;
         state.mep.rise = None;
+        // Starting on a run of the network: the chain starts at its elevation
+        // there, and an elevation set apart from it is reached by a vertical run first.
+        let wanted = state.mep.offset.unwrap_or_else(|| default_run_offset(state.project(), run, system, Some(level)));
+        if let Some(z) = joined_at(state, run, level, s.point, wanted, None) {
+            state.mep.chain = Some(z);
+            if state.mep.offset.is_some() && (z - wanted).abs() > 1e-3 {
+                state.mep.rise = Some(wanted);
+            }
+        }
         return;
     };
     let level_ref = Some(Ref::Id(level.0));
-    let create = |state: &mut AppState, end: Option<DVec2>, offset: Option<f64>, end_offset: Option<f64>| {
-        let circuits = state.mep.circuit.map(|id| Ref::Id(id.0)).into_iter().collect();
-        match run {
-            Run::Pipe => {
-                let command = cc_engine::commands::mep::PipeCreate {
-                    start: a.to_array(),
-                    end: end.map(|p| p.to_array()),
-                    level: level_ref.clone(),
-                    type_ref: Some(Ref::Id(type_id.0)),
-                    system: state.mep.system.map(|id| Ref::Id(id.0)),
-                    offset,
-                    end_offset,
-                    slope: state.mep.slope,
-                };
-                crate::actions::run_command(state, command)
+    let create =
+        |state: &mut AppState, start: DVec2, end: Option<DVec2>, offset: Option<f64>, end_offset: Option<f64>| {
+            let circuits = state.mep.circuit.map(|id| Ref::Id(id.0)).into_iter().collect();
+            match run {
+                Run::Pipe => {
+                    let command = cc_engine::commands::mep::PipeCreate {
+                        start: start.to_array(),
+                        end: end.map(|p| p.to_array()),
+                        level: level_ref.clone(),
+                        type_ref: Some(Ref::Id(type_id.0)),
+                        system: state.mep.system.map(|id| Ref::Id(id.0)),
+                        offset,
+                        end_offset,
+                        slope: state.mep.slope,
+                    };
+                    let out = crate::actions::run_command(state, command);
+                    if let Some(id) = out.as_ref().and_then(|o| o["id"].as_u64()) {
+                        crate::pipe_catalog_dialog::report_fittings(state, ElementId(id));
+                    }
+                    out
+                }
+                Run::Conduit => {
+                    let command = cc_engine::commands::mep::ConduitCreate {
+                        start: start.to_array(),
+                        end: end.map(|p| p.to_array()),
+                        level: level_ref.clone(),
+                        type_ref: Some(Ref::Id(type_id.0)),
+                        circuits,
+                        offset,
+                        end_offset,
+                    };
+                    crate::actions::run_command(state, command)
+                }
+                Run::Tray => {
+                    let command = cc_engine::commands::cable_tray::CableTrayCreate {
+                        start: start.to_array(),
+                        end: end.map(|p| p.to_array()),
+                        level: level_ref.clone(),
+                        type_ref: Some(Ref::Id(type_id.0)),
+                        circuits,
+                        offset,
+                        end_offset,
+                    };
+                    crate::actions::run_command(state, command)
+                }
+                Run::Conductor => {
+                    let command = cc_engine::commands::lightning::LpsConductorCreate {
+                        start: start.to_array(),
+                        end: end.map(|p| p.to_array()),
+                        level: level_ref.clone(),
+                        type_ref: Some(Ref::Id(type_id.0)),
+                        role: None,
+                        offset,
+                        end_offset,
+                        system: state.mep.lightning.map(|id| Ref::Id(id.0)),
+                    };
+                    crate::actions::run_command(state, command)
+                }
             }
-            Run::Conduit => {
-                let command = cc_engine::commands::mep::ConduitCreate {
-                    start: a.to_array(),
-                    end: end.map(|p| p.to_array()),
-                    level: level_ref.clone(),
-                    type_ref: Some(Ref::Id(type_id.0)),
-                    circuits,
-                    offset,
-                    end_offset,
-                };
-                crate::actions::run_command(state, command)
-            }
-            Run::Tray => {
-                let command = cc_engine::commands::cable_tray::CableTrayCreate {
-                    start: a.to_array(),
-                    end: end.map(|p| p.to_array()),
-                    level: level_ref.clone(),
-                    type_ref: Some(Ref::Id(type_id.0)),
-                    circuits,
-                    offset,
-                    end_offset,
-                };
-                crate::actions::run_command(state, command)
-            }
-            Run::Conductor => {
-                let command = cc_engine::commands::lightning::LpsConductorCreate {
-                    start: a.to_array(),
-                    end: end.map(|p| p.to_array()),
-                    level: level_ref.clone(),
-                    type_ref: Some(Ref::Id(type_id.0)),
-                    role: None,
-                    offset,
-                    end_offset,
-                    system: state.mep.lightning.map(|id| Ref::Id(id.0)),
-                };
-                crate::actions::run_command(state, command)
-            }
-        }
-    };
+        };
     let (before, depth) = (chain_at(state), state.session.doc.undo_depth());
     let select = |state: &mut AppState, out: &serde_json::Value| {
         if let Some(id) = out["id"].as_u64() {
@@ -1996,19 +2230,28 @@ fn segment_tool(
     };
     if let (Some(to), Some(from)) = (state.mep.rise.take(), state.mep.chain)
         && (to - from).abs() > 1e-3
-        && let Some(out) = create(state, None, Some(from), Some(to))
+        && let Some(out) = create(state, a, None, Some(from), Some(to))
     {
         select(state, &out);
         state.mep.chain = Some(to);
     }
-    if a.distance(s.point) <= 0.01 {
-        return;
-    }
-    let offset = state.mep.chain.or(state.mep.offset);
-    if let Some(out) = create(state, Some(s.point), offset, None) {
-        select(state, &out);
-        state.mep.chain = out["params"]["end_offset"].as_f64();
-        state.interaction.anchor = Some(s.point);
+    if a.distance(s.point) > 0.01 {
+        let offset = state.mep.chain.or(state.mep.offset);
+        if let Some(out) = create(state, a, Some(s.point), offset, None) {
+            select(state, &out);
+            let end = out["params"]["end_offset"].as_f64();
+            state.mep.chain = end;
+            state.interaction.anchor = Some(s.point);
+            // Ending on another run of the network at a different elevation:
+            // a vertical run there joins the two.
+            let id = out["id"].as_u64().map(ElementId);
+            if let Some(e) = end
+                && let Some(z) = joined_at(state, run, level, s.point, e, id)
+                && (z - e).abs() > 1e-3
+            {
+                create(state, s.point, None, Some(e), Some(z));
+            }
+        }
     }
     chain_placed(state, before, depth);
 }
@@ -2314,7 +2557,7 @@ fn strip_tool(
             Some(bulge) => arc_preview(painter, xf, a, b, bulge, 0.0, half),
             None => paint_wall_preview(painter, xf, a, b, 0.0, half),
         }
-        let unit = format::current().0.length.unit.symbol();
+        let unit = format::unit_symbol(format::current().0.length.unit.symbol());
         let arc = bulge.and_then(|bulge| cc_core::arc::Arc::from_bulge(a, b, bulge));
         let text = match (radius, arc) {
             (Some(_), Some(arc)) => {
@@ -2855,6 +3098,7 @@ pub fn finish_sweep(state: &mut AppState, level: LevelId, type_id: ElementTypeId
             type_ref: Some(Ref::Id(type_id.0)),
             base_offset: Some(o.base_offset),
             flip: o.flip,
+            curves: None,
         };
         run_create(state, command);
     }
@@ -3084,6 +3328,7 @@ fn dimension_tool(
         offset,
         kind,
         refs: Default::default(),
+        locked: None,
     };
     match mode {
         DimensionMode::Aligned | DimensionMode::Linear | DimensionMode::Ordinate => {
@@ -3492,6 +3737,16 @@ fn wall_tool(
     type_id: ElementTypeId,
     xf: &Xf,
 ) {
+    // Space swaps the sides of the walls drawn next (the body goes to the other side of the line).
+    if resp.hovered() && ui.input(|i| i.key_pressed(Key::Space)) {
+        state.interaction.wall_flip = !state.interaction.wall_flip;
+        state.message = t!("msg-wall-side-flipped");
+    }
+    if state.wall_mode == WallMode::Spline {
+        spline_wall_tool(ui, resp, painter, state, level, type_id, xf);
+        return;
+    }
+    let arc_mode = state.wall_mode == WallMode::Arc;
     let Some(raw) = resp.hover_pos().map(|p| xf.to_world(p)) else { return };
     let shift = ui.input(|i| i.modifiers.shift);
     let anchor = state.interaction.anchor;
@@ -3499,13 +3754,10 @@ fn wall_tool(
     let mut p = s.point;
     draw_snap(painter, xf, s);
 
-    let ty = state.project().element_type(type_id);
-    let half = ty.map_or(0.075, |t| t.thickness() * 0.5);
-    // The body's centerline, across from the drawn location line (to its left).
-    let center = -ty.map_or(0.0, |t| t.location_offset(state.wall_location_line));
+    let (center, half) = wall_body(state, type_id);
     // Arc mode: after the start and the end, the third point is on the arc,
     // or a typed radius gives the arc on the cursor's side.
-    let arc_end = state.interaction.points.first().copied().filter(|_| state.wall_arc);
+    let arc_end = state.interaction.points.first().copied().filter(|_| arc_mode);
     if let (Some(a), Some(b)) = (anchor, arc_end) {
         let radius = state.typed.length_value();
         let bulge = match radius {
@@ -3516,7 +3768,7 @@ fn wall_tool(
             Some(bulge) => arc_preview(painter, xf, a, b, bulge, center, half),
             None => paint_wall_preview(painter, xf, a, b, center, half),
         }
-        let unit = format::current().0.length.unit.symbol();
+        let unit = format::unit_symbol(format::current().0.length.unit.symbol());
         let arc = bulge.and_then(|bulge| cc_core::arc::Arc::from_bulge(a, b, bulge));
         let text = match (radius, arc) {
             (Some(_), Some(arc)) => {
@@ -3554,7 +3806,7 @@ fn wall_tool(
         if !state.typed.is_empty() {
             p = state.typed.apply(a, p, state.interaction.prev_dir);
         }
-        if state.wall_arc {
+        if arc_mode {
             painter.line_segment([xf.to_screen(a), xf.to_screen(p)], Stroke::new(1.0, PREVIEW));
         } else {
             paint_wall_preview(painter, xf, a, p, center, half);
@@ -3567,24 +3819,39 @@ fn wall_tool(
     if resp.clicked() || enter {
         match anchor {
             None => state.interaction.anchor = Some(p),
-            Some(a) if a.distance(p) > 0.01 && state.wall_arc => {
+            Some(a) if a.distance(p) > 0.01 && arc_mode => {
                 // The end of the arc; the next click places a point on it.
                 state.interaction.points = vec![p];
                 state.message = t!("hint-wall-arc-point");
                 state.typed.clear();
             }
-            Some(a) if a.distance(p) > 0.01 => {
-                let (before, depth) = (chain_at(state), state.session.doc.undo_depth());
-                create_wall(state, level, type_id, a, p, 0.0);
-                state.interaction.anchor = Some(p);
-                // The next wall's angle is measured from this one (as an interior angle).
-                state.interaction.prev_dir = Some(a - p);
-                state.typed.clear();
-                chain_placed(state, before, depth);
-            }
+            Some(a) if a.distance(p) > 0.01 => place_wall_segment(state, level, type_id, a, p),
             _ => {}
         }
     }
+}
+
+/// The wall tool's straight wall from the chain's anchor `a` to `p`, in a
+/// plan or a 3D view: made through `wall_create`, and the chain goes on from `p`.
+pub(crate) fn place_wall_segment(state: &mut AppState, level: LevelId, type_id: ElementTypeId, a: DVec2, p: DVec2) {
+    let (before, depth) = (chain_at(state), state.session.doc.undo_depth());
+    create_wall(state, level, type_id, a, p, 0.0);
+    state.interaction.anchor = Some(p);
+    // The next wall's angle is measured from this one (as an interior angle).
+    state.interaction.prev_dir = Some(a - p);
+    state.typed.clear();
+    chain_placed(state, before, depth);
+}
+
+/// Where the body of the walls the tool draws lies: its centerline across
+/// from the drawn location line (to its left; to its right for a flipped
+/// wall, which runs the other way), and half its thickness.
+pub(crate) fn wall_body(state: &AppState, type_id: ElementTypeId) -> (f64, f64) {
+    let ty = state.project().element_type(type_id);
+    let half = ty.map_or(0.075, |t| t.thickness() * 0.5);
+    let center = -ty.map_or(0.0, |t| t.location_offset(state.wall_location_line));
+    let center = if state.interaction.wall_flip { -center } else { center };
+    (center, half)
 }
 
 /// The arc of `radius` from `a` to `b` on the side of `p`: of the shorter and
@@ -3602,22 +3869,264 @@ fn bulge_with_radius(a: DVec2, b: DVec2, p: DVec2, radius: f64) -> Option<f64> {
         .min_by(|x, y| gap(x).total_cmp(&gap(y)))
 }
 
-/// Create a wall from `a` to `b` (an arc when `bulge` is not 0) with the tool options.
+/// What the wall tool draws.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WallMode {
+    /// Straight walls from point to point.
+    #[default]
+    Line,
+    /// Arcs: the start, the end, then a point on the arc.
+    Arc,
+    /// A smooth curve through the points clicked (see [`cc_core::wall_spline`]).
+    Spline,
+    /// Four walls from two opposite corners.
+    Rect,
+    /// A regular polygon by its center and a corner.
+    Polygon,
+    /// A regular polygon by its center and the middle of a side.
+    PolygonOut,
+    /// Two half-circle walls by the center and a point on the circle.
+    Circle,
+    /// An arc by its center, start and end.
+    ArcCenter,
+    /// An arc tangent to the free end of a wall.
+    ArcTangent,
+    /// Spline walls along an ellipse: its center, an axis end, the other axis.
+    Ellipse,
+    /// An arc wall rounding the corner of two straight walls.
+    Fillet,
+    /// Walls along picked lines (detail lines and grids).
+    PickLines,
+}
+
+impl WallMode {
+    /// The sketch tool that draws the shape modes (see [`crate::wall_draw_ui`]).
+    pub fn shape(self) -> Option<crate::sketch_mode::Draw> {
+        use crate::sketch_mode::Draw;
+        Some(match self {
+            WallMode::Rect => Draw::Rect,
+            WallMode::Polygon => Draw::Polygon,
+            WallMode::PolygonOut => Draw::PolygonOut,
+            WallMode::Circle => Draw::Circle,
+            WallMode::ArcCenter => Draw::ArcCenter,
+            WallMode::ArcTangent => Draw::ArcTangent,
+            WallMode::Ellipse => Draw::Ellipse,
+            _ => return None,
+        })
+    }
+}
+
+/// The wall tool's Spline mode: each click adds a point the wall passes
+/// through; a click on the last point again (a double-click), Enter or
+/// Esc (see [`spline_wall_escape`]) makes the wall. While drawing, the preview shows the wall's faces, or
+/// why the curve makes no wall (marked where it happens); then the wall
+/// is not made and the reason goes to the status bar.
+fn spline_wall_tool(
+    ui: &Ui,
+    resp: &Response,
+    painter: &Painter,
+    state: &mut AppState,
+    level: LevelId,
+    type_id: ElementTypeId,
+    xf: &Xf,
+) {
+    let picks = state.interaction.points.clone();
+    let enter = ui.input(|i| i.key_pressed(Key::Enter));
+    // Enter with nothing typed ends the wall where it is.
+    if enter && state.typed.is_empty() && !picks.is_empty() {
+        finish_spline_wall(state, level, type_id);
+        return;
+    }
+    let line = state.wall_location_line;
+    for q in &picks {
+        painter.circle_stroke(xf.to_screen(*q), 3.0, Stroke::new(1.2, PREVIEW));
+    }
+    let Some(raw) = resp.hover_pos().map(|p| xf.to_world(p)) else {
+        spline_wall_preview(painter, xf, state.project(), type_id, line, &spline_fit(state, picks.clone()));
+        return;
+    };
+    let shift = ui.input(|i| i.modifiers.shift);
+    let last = picks.last().copied();
+    let s = snap_at(state, Some(level), raw, last, &picks, xf.scale, shift);
+    draw_snap(painter, xf, s);
+    let mut p = s.point;
+    if let Some(a) = last
+        && !state.typed.is_empty()
+    {
+        p = state.typed.apply(a, p, state.interaction.prev_dir);
+        temp_dimension(painter, xf, a, p, state.interaction.prev_dir, Some(&state.typed), 0.0);
+    }
+    // A click on the last point again ends the wall (a double-click does).
+    let on_last = picks.len() >= 2 && last.is_some_and(|l| xf.to_screen(l).distance(xf.to_screen(p)) <= 6.0);
+    let mut fit = picks.clone();
+    if !on_last {
+        fit.push(p);
+    }
+    match spline_wall_preview(painter, xf, state.project(), type_id, line, &spline_fit(state, fit.clone())) {
+        Some(Ok(length)) => label(painter, xf.to_screen(p), format::length(length)),
+        Some(Err(e)) => label(painter, xf.to_screen(p), crate::i18n::tr(e.key())),
+        None => {}
+    }
+    let click = resp.clicked() || (enter && !state.typed.is_empty());
+    if !click {
+        return;
+    }
+    if on_last || (resp.double_clicked() && picks.len() >= 2) {
+        finish_spline_wall(state, level, type_id);
+    } else if picks.len() <= cc_core::wall_spline::MAX_SEGMENTS && last.is_none_or(|l| l.distance(p) > 1e-3) {
+        if let Some(a) = last {
+            state.interaction.prev_dir = Some(a - p);
+        }
+        state.interaction.points.push(p);
+        state.typed.clear();
+    }
+}
+
+/// The spline wall through `fit` previewed: its location line and faces,
+/// or the curve in the warning color with the trouble marked. Its length,
+/// or why it makes no wall; `None` before two points.
+fn spline_wall_preview(
+    painter: &Painter,
+    xf: &Xf,
+    project: &Project,
+    type_id: ElementTypeId,
+    line: cc_core::LocationLine,
+    fit: &[DVec2],
+) -> Option<Result<f64, cc_core::wall_spline::SplineError>> {
+    if fit.len() < 2 {
+        return None;
+    }
+    let spline = cc_core::wall_spline::WallSpline::through(fit);
+    Some(paint_wall_spline(painter, xf, project, type_id, line, spline.as_ref(), fit))
+}
+
+/// The type, location line and curve of spline wall `id`.
+fn spline_wall_of(
+    project: &Project,
+    id: ElementId,
+) -> Option<(ElementTypeId, cc_core::LocationLine, cc_core::wall_spline::WallSpline)> {
+    let e = project.element(id)?;
+    let w = e.as_wall()?;
+    Some((e.type_id, w.location_line, w.spline.clone()?))
+}
+
+/// A spline wall of type `type_id` drawn on `line` along `spline`: its
+/// location line and faces, or, when it makes no wall, the curve (else the
+/// `fallback` polyline) in the warning color with the trouble marked. Its
+/// length, or why it makes no wall.
+fn paint_wall_spline(
+    painter: &Painter,
+    xf: &Xf,
+    project: &Project,
+    type_id: ElementTypeId,
+    line: cc_core::LocationLine,
+    spline: Option<&cc_core::wall_spline::WallSpline>,
+    fallback: &[DVec2],
+) -> Result<f64, cc_core::wall_spline::SplineError> {
+    use cc_core::wall_spline::SplineError;
+    let polyline = |pts: &[DVec2], stroke: Stroke| {
+        painter.add(egui::Shape::line(pts.iter().map(|q| xf.to_screen(*q)).collect(), stroke));
+    };
+    let checked = spline.ok_or(SplineError::Points).and_then(|s| project.check_wall_spline(type_id, line, s));
+    match checked {
+        Ok(path) => {
+            polyline(path.points(), Stroke::new(1.0, PREVIEW));
+            let (left, right) = project.wall_faces(type_id, line);
+            for v in [left, right] {
+                polyline(&path.face(v), Stroke::new(1.5, PREVIEW));
+            }
+            Ok(path.length())
+        }
+        Err(e) => {
+            let warn = crate::theme::PALETTE.danger;
+            match spline.and_then(|s| s.path()) {
+                Some(path) => polyline(path.points(), Stroke::new(1.5, warn)),
+                None => polyline(fallback, Stroke::new(1.5, warn)),
+            }
+            if let Some(q) = e.point() {
+                painter.circle_stroke(xf.to_screen(q), 7.0, Stroke::new(2.0, warn));
+            }
+            Err(e)
+        }
+    }
+}
+
+/// Esc while a spline wall is being drawn ends it where it is, as it ends
+/// a chain of straight walls (issue #401): the wall through the points
+/// clicked is made. A curve that makes no wall is dropped with the reason
+/// in the status bar; a single point is left to the caller to drop.
+/// Returns whether it did, so the next Esc leaves the tool.
+pub fn spline_wall_escape(state: &mut AppState) -> bool {
+    let Tool::Wall { type_id } = state.tool else { return false };
+    if state.wall_mode != WallMode::Spline || state.interaction.points.len() < 2 {
+        return false;
+    }
+    let Some(level) = state.active_level() else { return false };
+    finish_spline_wall(state, level, type_id);
+    state.interaction = Default::default();
+    true
+}
+
+/// Make the spline wall through the points clicked, or say why not (the
+/// points stay, to be changed).
+fn finish_spline_wall(state: &mut AppState, level: LevelId, type_id: ElementTypeId) {
+    use cc_core::wall_spline::{SplineError, WallSpline};
+    let fit = spline_fit(state, state.interaction.points.clone());
+    let (Some(&a), Some(&b)) = (fit.first(), fit.last()) else { return };
+    if fit.len() < 2 {
+        state.message = t!("msg-wall-spline-two-points");
+        return;
+    }
+    let line = state.wall_location_line;
+    let spline = WallSpline::through(&fit).ok_or(SplineError::Points);
+    if let Err(e) = spline.and_then(|s| state.project().check_wall_spline(type_id, line, &s)) {
+        state.message = crate::i18n::tr(e.key());
+        return;
+    }
+    let (before, depth) = (chain_at(state), state.session.doc.undo_depth());
+    let through = fit.get(1..fit.len() - 1).unwrap_or_default().iter().map(|q| q.to_array()).collect();
+    let command = create::WallCreate { through: Some(through), ..wall_command(state, level, type_id, a, b) };
+    if run_create(state, command).is_some() {
+        state.interaction.points.clear();
+        state.interaction.prev_dir = None;
+        state.typed.clear();
+        chain_placed(state, before, depth);
+    }
+}
+
+/// Create a wall from `a` to `b` (an arc when `bulge` is not 0) with the
+/// tool options; a flipped one (Space) runs from `b` to `a`, the same line
+/// walked the other way.
 fn create_wall(state: &mut AppState, level: LevelId, type_id: ElementTypeId, a: DVec2, b: DVec2, bulge: f64) {
+    let (a, b, bulge) = if state.interaction.wall_flip { (b, a, -bulge) } else { (a, b, bulge) };
+    let command =
+        create::WallCreate { bulge: (bulge != 0.0).then_some(bulge), ..wall_command(state, level, type_id, a, b) };
+    run_create(state, command);
+}
+
+/// The points a spline wall passes through, from its start: those clicked,
+/// backwards for a flipped wall (Space).
+fn spline_fit(state: &AppState, mut fit: Vec<DVec2>) -> Vec<DVec2> {
+    if state.interaction.wall_flip {
+        fit.reverse();
+    }
+    fit
+}
+
+/// The command for a straight wall from `a` to `b` with the tool options.
+fn wall_command(state: &AppState, level: LevelId, type_id: ElementTypeId, a: DVec2, b: DVec2) -> create::WallCreate {
     let location_line =
         serde_json::to_value(state.wall_location_line).ok().and_then(|v| v.as_str().map(str::to_string));
-    let command = create::WallCreate {
+    create::WallCreate {
         start: a.to_array(),
         end: b.to_array(),
-        bulge: (bulge != 0.0).then_some(bulge),
         level: Some(Ref::Id(level.0)),
         type_ref: Some(Ref::Id(type_id.0)),
         height: Some(state.wall_height),
         top_level: state.wall_top_level.map(|l| Ref::Id(l.0)),
         location_line,
         ..Default::default()
-    };
-    run_create(state, command);
+    }
 }
 
 /// Preview of a straight wall drawn from `a` to `b`: its location line and
@@ -3668,6 +4177,26 @@ fn wall_under(
         .map(|(id, u, v, _)| (id, u, v))
 }
 
+/// Whether the hosted tool of `category` takes a sill in the options bar
+/// (windows, niches and wall openings; doors stand on the floor).
+pub(crate) fn takes_sill(category: Category) -> bool {
+    matches!(category, Category::Window | Category::Niche | Category::WallOpening)
+}
+
+/// The sills the options bar accepts, meters: those niche types may have,
+/// which `window_create` and `niche_create` both take.
+pub(crate) const SILL_RANGE: std::ops::RangeInclusive<f64> =
+    cc_engine::commands::niche::SILL.0..=cc_engine::commands::niche::SILL.1;
+
+/// The sill the hosted tool places an opening of type `ty` at: the options
+/// bar's `chosen` one for windows and niches (issue #304), else the type's.
+pub(crate) fn hosted_sill(chosen: Option<f64>, category: Category, ty: &cc_core::ElementType) -> f64 {
+    match chosen.filter(|v| v.is_finite() && takes_sill(category)) {
+        Some(v) => v.clamp(*SILL_RANGE.start(), *SILL_RANGE.end()),
+        None => ty.default_sill(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn hosted_tool(
     ui: &Ui,
@@ -3686,12 +4215,21 @@ fn hosted_tool(
     let project = &state.session.doc.project;
     let Some(ty) = project.element_type(type_id) else { return };
     let Some((width, _)) = ty.opening_size() else { return };
-    let sill = ty.default_sill();
+    let sill = hosted_sill(state.hosted_sill, category, ty);
     // Some reach off the wall, to aim at marks of a drawing beside it (issue #251).
     let Some((host, u, v)) = wall_under(project, state.session.geom(), level, raw, 30.0 / xf.scale) else {
         painter.circle_stroke(xf.to_screen(raw), 4.0, Stroke::new(1.0, Color32::GRAY));
         return;
     };
+    // Spline walls host nothing yet: say so rather than preview a refusal.
+    if project.element(host).and_then(|e| e.as_wall()).is_some_and(|w| w.spline.is_some()) {
+        painter.circle_stroke(xf.to_screen(raw), 4.0, Stroke::new(1.0, Color32::GRAY));
+        label(painter, xf.to_screen(raw), t!("msg-spline-wall-hosts"));
+        if resp.clicked() {
+            state.message = t!("msg-spline-wall-hosts");
+        }
+        return;
+    }
     let r = SNAP_PX / xf.scale;
     let features = cad_snap(state, raw, width * 0.5 + 2.0 * r);
     let Some(g) = state.session.geom().walls.get(&host) else { return };
@@ -3743,14 +4281,10 @@ fn hosted_tool(
     }
 }
 
-/// Center of an opening `width` wide near `u` along wall `g`, kept inside
-/// the wall (`None` when the wall is too short).
-fn opening_offset(g: &cc_geom::WallGeom, width: f64, u: f64) -> Option<f64> {
-    crate::opening_place::center_range(g, width).map(|(lo, hi)| u.clamp(lo, hi))
-}
-
+/// Create a door, window or niche of `type_id` in wall `host`, centered
+/// `offset` along it, through the same commands in every view.
 #[allow(clippy::too_many_arguments)]
-fn create_opening(
+pub(crate) fn create_opening(
     state: &mut AppState,
     category: Category,
     type_id: ElementTypeId,
@@ -3783,28 +4317,20 @@ fn create_opening(
                 flip_facing: args.flip_facing,
             },
         ),
+        // A wall opening has no hand or facing: a hole through the wall.
+        Category::WallOpening => run_create(
+            state,
+            cc_engine::commands::wall_opening::WallOpeningCreate {
+                wall: args.wall,
+                offset: args.offset,
+                point: None,
+                sill: args.sill,
+                type_ref: args.type_ref,
+                ..Default::default()
+            },
+        ),
         _ => run_create(state, create::WindowCreate { args }),
     };
-}
-
-/// A door or window tool clicked on `point` of wall `host` in a 3D view: the
-/// opening is centered there (at the type's sill), facing the side clicked.
-pub(crate) fn place_opening_3d(state: &mut AppState, tool: &Tool, host: ElementId, point: DVec2) {
-    let Tool::Hosted { category, type_id } = *tool else { return };
-    let project = &state.session.doc.project;
-    let (Some(ty), Some(g)) = (project.element_type(type_id), state.session.geom().walls.get(&host)) else {
-        state.message = t!("hint-hosted");
-        return;
-    };
-    let Some((width, _)) = ty.opening_size() else { return };
-    let sill = ty.default_sill();
-    let (u, v) = g.local(point);
-    let Some(offset) = opening_offset(g, width, u) else {
-        state.message = t!("msg-wall-too-short");
-        return;
-    };
-    let flip_hand = state.interaction.flip_hand;
-    create_opening(state, category, type_id, host, offset, sill, v < 0.0, flip_hand);
 }
 
 /// Add the sketched outline `pts` as an opening of `roof` (refused, with a
@@ -3934,6 +4460,277 @@ fn resize_cursor(dir: egui::Vec2) -> egui::CursorIcon {
     }
 }
 
+/// The outline of a tag's box around `center`, turned `rotation` radians.
+fn tag_outline(painter: &Painter, xf: &Xf, tag: &cc_views::TagHandle, center: DVec2, rotation: f64) {
+    let turned = cc_views::TagHandle { rotation, ..*tag };
+    let pts: Vec<Pos2> = turned.corners_at(center).iter().map(|p| xf.to_screen(*p)).collect();
+    painter.add(egui::Shape::closed_line(pts, Stroke::new(1.5, PREVIEW)));
+}
+
+/// The angle a tag turned about `center` toward `p` takes, degrees: whole
+/// degrees, or steps of 15 with `shift`.
+fn tag_angle(center: DVec2, p: DVec2, shift: bool) -> f64 {
+    let d = p - center;
+    let deg = d.y.atan2(d.x).to_degrees();
+    let step = if shift { 15.0 } else { 1.0 };
+    ((deg / step).round() * step).rem_euclid(360.0)
+}
+
+/// Whether `pos` (screen) is on an end grip of a selected element.
+fn near_grip(state: &AppState, xf: &Xf, pos: Pos2) -> bool {
+    state.selection.iter().take(50).filter_map(|id| state.project().element(*id)).any(|e| {
+        cc_core::wall_ops::line_of(e).is_some_and(|(a, b)| [a, b].iter().any(|p| xf.to_screen(*p).distance(pos) <= 8.0))
+    })
+}
+
+/// Distance from the tag's box to the grip that turns it, screen points.
+const ROTATE_GRIP_GAP: f64 = 14.0;
+
+/// Tags, grid bubbles and elevation markers under the Select tool: tags of
+/// plans (and the grip that turns the tag of the element selected alone)
+/// and the markers of elevations in floor plans are dragged to a new spot,
+/// the bubbles of grids in plans, elevations and sections; a right click on
+/// a tag or a bubble offers to hide or reset it. Every change runs
+/// `tag_set` or `mark_move`. Returns `true` when it took the pointer (a
+/// click on a tag still selects its element).
+fn annotation_handles(
+    ui: &Ui,
+    resp: &Response,
+    painter: &Painter,
+    state: &mut AppState,
+    movable: bool,
+    xf: &Xf,
+    drawing: &Drawing2D,
+) -> bool {
+    use cc_engine::commands::tags::{FittingTagSet, TagSet};
+    let Some(view_id) = state.active_view else { return false };
+    let Some(view) = state.project().view(view_id) else { return false };
+    let floor_plan = matches!(view.kind, ViewKind::FloorPlan { .. });
+    let projected = cc_core::view_mark::MarkKind::of_view(&view.kind).is_some();
+    let (tags_ok, bubbles_ok, marks_ok) = (movable, movable || projected, movable && floor_plan);
+    let levels_ok = cc_core::level_head::shows_levels(&view.kind);
+    let shift = ui.input(|i| i.modifiers.shift);
+    let raw = resp.hover_pos().map(|p| xf.to_world(p));
+    let tag_set = |id: cc_core::ElementId| TagSet { view: Ref::Id(view_id.0), ids: vec![id.0], ..Default::default() };
+    let fitting_set = |key: String| FittingTagSet { view: Ref::Id(view_id.0), keys: vec![key], ..Default::default() };
+
+    // A drag under way: its preview, and the change when it ends.
+    let end = raw.or(state.cursor);
+    let stopped = resp.drag_stopped();
+    match state.interaction.drag.clone() {
+        Some(Drag::Tag { tag, start }) => {
+            if let Some(raw) = raw {
+                tag_outline(painter, xf, &tag, tag.center + (raw - start), tag.rotation);
+            }
+            if stopped {
+                state.interaction.drag = None;
+                if let Some(p) = end
+                    && p.distance(start) > 1e-6
+                {
+                    let delta = Some((p - start).to_array());
+                    crate::actions::run_command(state, TagSet { delta, ..tag_set(tag.element) });
+                }
+            }
+            return true;
+        }
+        Some(Drag::FittingTag { tag, start }) => {
+            if let Some(raw) = raw {
+                tag_outline(painter, xf, &tag.tag, tag.tag.center + (raw - start), tag.tag.rotation);
+            }
+            if stopped {
+                state.interaction.drag = None;
+                if let Some(p) = end
+                    && p.distance(start) > 1e-6
+                {
+                    let delta = Some((p - start).to_array());
+                    crate::actions::run_command(state, FittingTagSet { delta, ..fitting_set(tag.key) });
+                }
+            }
+            return true;
+        }
+        Some(Drag::TagRotate { tag }) => {
+            if let Some(raw) = raw {
+                let deg = tag_angle(tag.center, raw, shift);
+                tag_outline(painter, xf, &tag, tag.center, deg.to_radians());
+                label(painter, xf.to_screen(raw), format!("{deg:.0}°"));
+            }
+            if stopped {
+                state.interaction.drag = None;
+                if let Some(p) = end {
+                    let rotation = Some(Some(tag_angle(tag.center, p, shift)));
+                    crate::actions::run_command(state, TagSet { rotation, ..tag_set(tag.element) });
+                }
+            }
+            return true;
+        }
+        Some(Drag::Bubble { bubble, start }) => {
+            if let Some(raw) = raw {
+                let c = xf.to_screen(bubble.center + (raw - start));
+                painter.circle_stroke(c, (bubble.radius * xf.scale) as f32, Stroke::new(1.5, PREVIEW));
+            }
+            if stopped {
+                state.interaction.drag = None;
+                if let Some(p) = end
+                    && p.distance(start) > 1e-6
+                {
+                    let delta = p - start;
+                    let command = if bubble.start {
+                        TagSet {
+                            start_offset: Some(Some((bubble.offset + delta).to_array())),
+                            ..tag_set(bubble.element)
+                        }
+                    } else {
+                        TagSet { delta: Some(delta.to_array()), ..tag_set(bubble.element) }
+                    };
+                    crate::actions::run_command(state, command);
+                }
+            }
+            return true;
+        }
+        Some(Drag::LevelHead { level, head, start }) => {
+            let held = (view_id, level, head);
+            crate::level_head_ui::drag(painter, xf, state, held, start, raw, end, stopped);
+            return true;
+        }
+        Some(Drag::Mark { mark, start }) => {
+            if let Some(raw) = raw {
+                let c = mark.center + (raw - start);
+                let rect = egui::Rect::from_two_pos(xf.to_screen(c - mark.half), xf.to_screen(c + mark.half));
+                painter.rect_stroke(rect, 2.0, Stroke::new(1.5, PREVIEW), egui::StrokeKind::Middle);
+            }
+            if stopped {
+                state.interaction.drag = None;
+                if let Some(p) = end
+                    && p.distance(start) > 1e-6
+                {
+                    let command = cc_engine::commands::view_marks::MarkMove {
+                        plan: Ref::Id(view_id.0),
+                        view: Ref::Id(mark.view.0),
+                        delta: Some((p - start).to_array()),
+                        offset: None,
+                        reset: false,
+                    };
+                    crate::actions::run_command(state, command);
+                }
+            }
+            return true;
+        }
+        Some(_) => return false,
+        None => {}
+    }
+
+    // The grip that turns the tag of the element selected alone.
+    let alone = (state.selection.len() == 1).then(|| state.selection.iter().next().copied()).flatten();
+    let turning = alone.filter(|_| tags_ok).and_then(|id| drawing.tags.iter().find(|t| t.element == id).copied());
+    let grip = turning.map(|t| (t, xf.to_screen(t.rotate_grip(ROTATE_GRIP_GAP / xf.scale))));
+    if let Some((_, at)) = grip {
+        painter.circle(at, 4.5, Color32::WHITE, Stroke::new(1.5, HIGHLIGHT));
+    }
+    let on_grip = |p: Pos2| grip.filter(|(_, at)| at.distance(p) <= 7.0).map(|(t, _)| t);
+    let handle_at = |state: &AppState, p: Pos2| -> Option<Drag> {
+        if near_grip(state, xf, p) {
+            return None;
+        }
+        let w = xf.to_world(p);
+        if tags_ok && let Some(tag) = drawing.tag_at(w) {
+            return Some(Drag::Tag { tag, start: w });
+        }
+        if tags_ok && let Some(tag) = drawing.fitting_tag_at(w) {
+            return Some(Drag::FittingTag { tag, start: w });
+        }
+        if bubbles_ok && let Some(bubble) = drawing.bubble_at(w) {
+            return Some(Drag::Bubble { bubble, start: w });
+        }
+        if levels_ok && let Some((level, head)) = crate::level_head_ui::head_at(drawing, w) {
+            return Some(Drag::LevelHead { level, head, start: w });
+        }
+        if marks_ok && let Some(mark) = drawing.mark_at(w) {
+            return Some(Drag::Mark { mark, start: w });
+        }
+        None
+    };
+    if let Some(p) = resp.hover_pos() {
+        if on_grip(p).is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Alias);
+        } else if handle_at(state, p).is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+        }
+    }
+    if resp.drag_started_by(egui::PointerButton::Primary) {
+        let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or_default();
+        let drag = on_grip(origin).map(|tag| Drag::TagRotate { tag }).or_else(|| handle_at(state, origin));
+        if drag.is_some() {
+            state.interaction.drag = drag;
+            return true;
+        }
+    }
+
+    // A right click on a tag or a bubble: hide or reset it.
+    if resp.secondary_clicked() {
+        let picked = raw.and_then(|w| {
+            let tag = drawing.tag_at(w).filter(|_| tags_ok).map(|t| t.element);
+            tag.or_else(|| drawing.bubble_at(w).filter(|_| bubbles_ok).map(|b| b.element))
+        });
+        state.interaction.tag_menu = picked.map(|id| (view_id, id));
+        // Else a fitting's label.
+        let fitting = raw.filter(|_| tags_ok && picked.is_none()).and_then(|w| drawing.fitting_tag_at(w));
+        state.interaction.fitting_menu = fitting.as_ref().map(|t| (view_id, t.key.clone()));
+        // Else a level's head or line.
+        let level = raw.filter(|_| levels_ok && picked.is_none() && fitting.is_none());
+        state.interaction.level_menu =
+            level.and_then(|w| crate::level_head_ui::picked(drawing, w, xf)).map(|l| (view_id, l));
+    }
+    crate::level_head_ui::menu(resp, state);
+    if let Some((view, id)) = state.interaction.tag_menu {
+        let mut hide = None;
+        let open = resp.context_menu(|ui| {
+            if ui.button(t!("menu-hide-tag")).clicked() {
+                hide = Some(true);
+                ui.close();
+            }
+            if ui.button(t!("action-reset-tag")).clicked() {
+                hide = Some(false);
+                ui.close();
+            }
+        });
+        if open.is_none() && !resp.secondary_clicked() {
+            state.interaction.tag_menu = None;
+        }
+        match hide {
+            Some(true) => crate::tag_type_ui::hide_tag(state, view, id),
+            Some(false) => crate::tag_type_ui::reset_tag(state, view, id),
+            None => {}
+        }
+    }
+    if let Some((view, key)) = state.interaction.fitting_menu.clone() {
+        let mut hide = None;
+        let open = resp.context_menu(|ui| {
+            if ui.button(t!("menu-hide-tag")).clicked() {
+                hide = Some(true);
+                ui.close();
+            }
+            if ui.button(t!("action-reset-tag")).clicked() {
+                hide = Some(false);
+                ui.close();
+            }
+        });
+        if open.is_none() && !resp.secondary_clicked() {
+            state.interaction.fitting_menu = None;
+        }
+        if let Some(hidden) = hide {
+            let set = FittingTagSet { view: Ref::Id(view.0), keys: vec![key], ..Default::default() };
+            let command =
+                if hidden { FittingTagSet { hidden: Some(true), ..set } } else { FittingTagSet { reset: true, ..set } };
+            crate::actions::run_command(state, command);
+        }
+    }
+    false
+}
+
+/// The Select tool in a 2D view (and other tools' picking where they do not
+/// apply). `cycling` is the view when Tab may cycle the pre-selection (the
+/// Select tool itself, see [`crate::preselect`]).
+#[allow(clippy::too_many_arguments)]
 fn select(
     ui: &Ui,
     resp: &Response,
@@ -3942,9 +4739,18 @@ fn select(
     movable: bool,
     xf: &Xf,
     drawing: &Drawing2D,
+    cycling: Option<ViewId>,
 ) {
     // Callout and section marks first: they lie over the model.
     if crate::callout_ui::select(ui, resp, painter, state, xf, drawing) {
+        return;
+    }
+    // A double click on an interior elevation marker's arrow opens its view.
+    if crate::interior_ui::open_arrow(resp, state, xf, drawing) {
+        return;
+    }
+    // A double click on a section mark or an elevation marker opens its view.
+    if crate::section_mark::open(resp, state, xf, drawing) {
         return;
     }
     if movable && crate::section_mark::select(ui, resp, painter, state, xf, drawing) {
@@ -3954,22 +4760,56 @@ fn select(
     if crate::detail_ui::grips(ui, resp, painter, state, xf) {
         return;
     }
+    // Tags, grid bubbles and elevation markers are dragged on their own.
+    if annotation_handles(ui, resp, painter, state, movable, xf, drawing) {
+        return;
+    }
     let raw = resp.hover_pos().map(|p| xf.to_world(p));
     let tol = 5.0 / xf.scale;
     let (ctrl, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
 
-    // Pre-selection highlight.
-    if state.interaction.drag.is_none()
-        && let Some(hit) = raw.and_then(|p| drawing.hit_test(p, tol))
-        && !state.selection.contains(&hit)
+    // What a click takes: the element under the pointer or, with the Select
+    // tool, the candidate Tab has stepped to.
+    use crate::preselect::Candidate;
+    let (candidates, index) = match cycling {
+        Some(view) => crate::preselect::frame(state, view, resp.rect, resp.hover_pos(), drawing, xf, tol),
+        None => (raw.and_then(|p| drawing.hit_test(p, tol)).map(Candidate::One).into_iter().collect(), 0),
+    };
+    let current = candidates.get(index);
+    if cycling.is_some()
+        && state.interaction.drag.is_none()
+        && let Some(c) = current
     {
-        let only = BTreeSet::from([hit]);
-        let opts = PaintOptions {
-            highlight: &only,
-            px_per_mm: 0.0,
-            mono: Some(HIGHLIGHT.gamma_multiply(0.7)),
-            only: Some(&only),
-        };
+        let cycled = state.interaction.tab.cycle.is_some().then_some((index, candidates.len()));
+        if let Some(text) = crate::preselect::label(state.project(), c, cycled) {
+            // Several under the pointer: say that Tab steps through them.
+            let text = match candidates.len() {
+                n if n > 1 && cycled.is_none() => t!("status-preselect-tab", "label" => text, "count" => n),
+                _ => text,
+            };
+            state.hint.set(text);
+        }
+    }
+
+    // A right click off tags, labels and levels: the menu of what is under the
+    // pointer (selected first), else of the selection or the view.
+    if let Some(view) = cycling {
+        let i = &state.interaction;
+        let other_menu = i.tag_menu.is_some() || i.fitting_menu.is_some() || i.level_menu.is_some();
+        if resp.secondary_clicked() && !other_menu {
+            let hit: Vec<ElementId> = current.map(|c| c.ids().to_vec()).unwrap_or_default();
+            crate::context_menu::picked(state, view, &hit);
+        }
+        crate::context_menu::show(resp, state, view);
+    }
+
+    // Pre-selection highlight (a candidate Tab stepped to even when selected).
+    if state.interaction.drag.is_none()
+        && let Some(c) = current
+        && (index > 0 || !c.ids().iter().all(|id| state.selection.contains(id)))
+    {
+        let only: BTreeSet<ElementId> = c.ids().iter().copied().collect();
+        let opts = PaintOptions { highlight: &only, px_per_mm: 0.0, mono: Some(HIGHLIGHT), only: Some(&only) };
         paint_drawing(painter, drawing, xf, &opts);
     }
 
@@ -4001,7 +4841,32 @@ fn select(
     } else {
         Vec::new()
     };
+    // The points a selected spline wall passes through, between its ends (the end grips move those).
+    let knots: Vec<(ElementId, usize, DVec2)> = if movable && state.interaction.drag.is_none() {
+        state
+            .selection
+            .iter()
+            .take(50)
+            .filter(|id| !state.project().is_pinned(**id))
+            .filter_map(|id| Some((*id, state.project().element(*id)?.as_wall()?.spline.as_ref()?)))
+            .flat_map(|(id, s)| {
+                let n = s.knots().count();
+                s.knots().enumerate().filter(move |(k, _)| *k > 0 && *k + 1 < n).map(move |(k, at)| (id, k, at))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let grip_at = |p: Pos2| grips.iter().find(|g| xf.to_screen(g.2).distance(p) <= 7.0).copied();
+    let knot_at = |p: Pos2| knots.iter().find(|k| xf.to_screen(k.2).distance(p) <= 7.0).copied();
+    for (.., at) in &knots {
+        let r = egui::Rect::from_center_size(xf.to_screen(*at), egui::vec2(9.0, 9.0));
+        painter.rect_filled(r, 1.5, Color32::WHITE);
+        painter.rect_stroke(r, 1.5, Stroke::new(1.5, HIGHLIGHT), egui::StrokeKind::Middle);
+    }
+    if resp.hover_pos().and_then(knot_at).is_some() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
+    }
     // Hotspots of selected scripted components.
     let spots = if movable && state.interaction.drag.is_none() { selected_hotspots(state) } else { Vec::new() };
     let spot_at = |p: Pos2| spots.iter().find(|s| xf.to_screen(s.2).distance(p) <= 7.0).cloned();
@@ -4026,25 +4891,21 @@ fn select(
         // The handle moves the arc's middle toward or away from its center.
         let mid = arc.point(arc.length() * 0.5);
         ui.ctx().set_cursor_icon(resize_cursor(xf.to_screen(mid) - xf.to_screen(arc.center)));
-    } else if movable && raw.is_some_and(|p| drawing.tag_at(p).is_some()) {
-        // Tags are dragged to a new spot.
-        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
     }
 
     if resp.drag_started_by(egui::PointerButton::Primary) {
         let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or_default();
         let w = xf.to_world(origin);
-        // A tag is dragged on its own, away from its element.
-        if movable && let Some(tag) = drawing.tag_at(w) {
-            state.interaction.drag = Some(Drag::Tag { tag, start: w });
-            return;
-        }
         if let Some((id, name, _, z, shape, color)) = spot_at(origin) {
             state.interaction.drag = Some(Drag::Hotspot { id, name, z, shape, color });
             return;
         }
         if let Some((id, at_start, _, fixed)) = grip_at(origin) {
             state.interaction.drag = Some(Drag::Grip { id, at_start, fixed });
+            return;
+        }
+        if let Some((id, knot, _)) = knot_at(origin) {
+            state.interaction.drag = Some(Drag::Knot { id, knot });
             return;
         }
         if let Some((id, a, b, _)) = bend_at(origin) {
@@ -4089,18 +4950,70 @@ fn select(
         draw_snap(painter, xf, s);
         // An arc wall keeps its bulge: the arc stretches with the end.
         let bulge = state.project().element(id).and_then(|e| e.as_wall()).map_or(0.0, |w| w.bulge);
-        if bulge != 0.0 {
+        // A spline wall's end moves with its handle (as the engine moves it).
+        let spline = spline_wall_of(state.project(), id).map(|(type_id, line, mut spline)| {
+            let old = if at_start { spline.ends().map(|e| e.0) } else { spline.ends().map(|e| e.1) };
+            spline.move_end(at_start, s.point - old.unwrap_or(s.point));
+            let checked = paint_wall_spline(painter, xf, state.project(), type_id, line, Some(&spline), &[]);
+            if let Err(e) = checked {
+                label(painter, xf.to_screen(raw), crate::i18n::tr(e.key()));
+            }
+            checked
+        });
+        if spline.is_some() {
+            // Drawn above.
+        } else if bulge != 0.0 {
             let (a, b) = if at_start { (s.point, fixed) } else { (fixed, s.point) };
             arc_preview(painter, xf, a, b, bulge, 0.0, 0.0);
         } else {
             painter.line_segment([xf.to_screen(fixed), xf.to_screen(s.point)], Stroke::new(2.0, PREVIEW));
         }
-        temp_dimension(painter, xf, fixed, s.point, None, None, 0.0);
+        if spline.is_none() {
+            temp_dimension(painter, xf, fixed, s.point, None, None, 0.0);
+        }
         if resp.drag_stopped() {
             state.interaction.drag = None;
+            if let Some(Err(e)) = spline {
+                state.message = crate::i18n::tr(e.key());
+                return;
+            }
             let end = if at_start { "start" } else { "end" };
             let command = modify_cmd::ElementMoveEnd { id: id.0, end: end.into(), point: s.point.to_array() };
             crate::actions::run_command(state, command);
+        }
+        return;
+    }
+
+    // Dragging a point of a spline wall: its handles go along, so the curve
+    // keeps its tangent there; a curve that makes no wall is not kept.
+    if let (Some(Drag::Knot { id, knot }), Some(raw)) = (state.interaction.drag.clone(), raw) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
+        let level = state.project().element(id).map(|e| e.level);
+        let s = snap_at(state, level, raw, None, &[], xf.scale, shift);
+        draw_snap(painter, xf, s);
+        let moved = spline_wall_of(state.project(), id).map(|(type_id, line, spline)| {
+            let control = crate::sketch_mode::spline_moved(&spline.control, false, 3 * knot, s.point);
+            let moved = cc_core::wall_spline::WallSpline { control };
+            let checked = paint_wall_spline(painter, xf, state.project(), type_id, line, Some(&moved), &[]);
+            match checked {
+                Ok(length) => label(painter, xf.to_screen(raw), format::length(length)),
+                Err(e) => label(painter, xf.to_screen(raw), crate::i18n::tr(e.key())),
+            }
+            checked.map(|_| moved)
+        });
+        if resp.drag_stopped() {
+            state.interaction.drag = None;
+            match moved {
+                Some(Ok(moved)) => {
+                    crate::engine_edit::element(state, id, None, |e| {
+                        if let ElementKind::Wall(w) = &mut e.kind {
+                            w.spline = Some(moved);
+                        }
+                    });
+                }
+                Some(Err(e)) => state.message = crate::i18n::tr(e.key()),
+                None => {}
+            }
         }
         return;
     }
@@ -4160,12 +5073,6 @@ fn select(
             let verb = if *copy { t!("label-copy") } else { t!("label-move") };
             label(painter, xf.to_screen(raw), format!("{verb} {}", format::length(delta.length())));
         }
-        (Some(Drag::Tag { tag, start }), Some(raw)) => {
-            // The tag's box where it would go.
-            let center = tag.center + (raw - *start);
-            let rect = egui::Rect::from_two_pos(xf.to_screen(center - tag.half), xf.to_screen(center + tag.half));
-            painter.rect_stroke(rect.expand(2.0), 2.0, Stroke::new(1.5, PREVIEW), egui::StrokeKind::Middle);
-        }
         (Some(Drag::Box { start }), _) => {
             if let Some(cur) = resp.interact_pointer_pos().or(resp.hover_pos()) {
                 select_box(painter, *start, cur);
@@ -4193,24 +5100,17 @@ fn select(
                 Drag::Grip { .. }
                 | Drag::DetailGrip { .. }
                 | Drag::Bend { .. }
+                | Drag::Knot { .. }
                 | Drag::Hotspot { .. }
                 | Drag::Section { .. }
-                | Drag::Callout { .. },
+                | Drag::Callout { .. }
+                | Drag::Tag { .. }
+                | Drag::TagRotate { .. }
+                | Drag::FittingTag { .. }
+                | Drag::Bubble { .. }
+                | Drag::LevelHead { .. }
+                | Drag::Mark { .. },
             ) => {}
-            Some(Drag::Tag { tag, start }) => {
-                if let (Some(raw), Some(view)) = (raw.or(state.cursor), state.active_view)
-                    && raw.distance(start) > 1e-6
-                {
-                    let command = cc_engine::commands::annotate::TagMove {
-                        view: Ref::Id(view.0),
-                        id: tag.element.0,
-                        delta: Some((raw - start).to_array()),
-                        offset: None,
-                        reset: false,
-                    };
-                    crate::actions::run_command(state, command);
-                }
-            }
             Some(Drag::Box { start }) => {
                 let end = resp.interact_pointer_pos().or(resp.hover_pos()).unwrap_or(start);
                 let (a, b) = (xf.to_world(start), xf.to_world(end));
@@ -4225,16 +5125,22 @@ fn select(
     }
 
     if resp.clicked() {
-        match raw.and_then(|p| drawing.hit_test(p, tol)) {
-            Some(hit) if ctrl => {
-                if !state.selection.remove(&hit) {
-                    state.selection.insert(hit);
+        match current.map(Candidate::ids) {
+            // Ctrl toggles: a chain is added unless all of it is selected.
+            Some(ids) if ctrl => {
+                if ids.iter().any(|id| !state.selection.contains(id)) {
+                    state.selection.extend(ids.iter().copied());
+                } else {
+                    for id in ids {
+                        state.selection.remove(id);
+                    }
                 }
             }
-            Some(hit) => state.selection = BTreeSet::from([hit]),
+            Some(ids) => state.selection = ids.iter().copied().collect(),
             None if !ctrl => state.selection.clear(),
             None => {}
         }
+        state.interaction.tab.cycle = None;
     }
 }
 
@@ -4322,15 +5228,28 @@ pub fn mirror_elements(state: &mut AppState, ids: &[ElementId], a: DVec2, b: DVe
 }
 
 /// Space on a selection: components and columns turn 90° about their
-/// insertion point, doors and windows flip to the other side of the wall.
-/// Returns whether anything changed (one undo step).
+/// insertion point, doors and windows flip to the other side of the wall,
+/// walls swap their exterior and interior sides (their doors and windows
+/// going with them). Returns whether anything changed (one undo step), and
+/// says so in the status bar; walls that cannot be flipped say why there.
 pub fn rotate_selection(state: &mut AppState) -> bool {
     let ids: Vec<ElementId> = state.selection.iter().copied().collect();
     if ids.is_empty() {
         return false;
     }
-    let out = state.session.run(modify_cmd::ElementsTurn { ids: raw_ids(&ids) });
-    out.is_ok_and(|o| !ids_of(&o["changed"]).is_empty())
+    let Ok(out) = state.session.run(modify_cmd::ElementsTurn { ids: raw_ids(&ids) }) else { return false };
+    let changed = ids_of(&out["changed"]);
+    let not_flipped = ids_of(&out["not_flipped"]);
+    if changed.is_empty() {
+        if !not_flipped.is_empty() {
+            // The engine's reason for the first wall that cannot be flipped.
+            crate::actions::run_command(state, modify_cmd::WallFlip { walls: raw_ids(&not_flipped) });
+        }
+        return false;
+    }
+    let walls_only = changed.iter().all(|id| state.project().element(*id).is_some_and(|e| e.as_wall().is_some()));
+    state.message = if walls_only { t!("msg-walls-flipped") } else { t!("msg-rotated") };
+    true
 }
 
 #[cfg(test)]
@@ -4732,12 +5651,19 @@ mod tests {
         };
         let comp = pick(&state, |k| matches!(k, ElementKind::Component(_)));
         let door = pick(&state, |k| matches!(k, ElementKind::Door(_)));
-        let wall = pick(&state, |k| matches!(k, ElementKind::Wall(_)));
+        let host = state.project().element(door).and_then(|e| e.as_hosted()).map(|h| h.host).unwrap();
+        // A wall other than the door's: the door turns by itself.
+        let wall = state.project().walls().map(|(e, _)| e.id).find(|id| *id != host).unwrap();
+        let wall_before = state.project().element(wall).and_then(|e| e.as_wall()).cloned().unwrap();
         let before = state.project().element(comp).cloned().unwrap();
         state.selection = [comp, door, wall].into_iter().collect();
         let depth = state.session.doc.undo_depth();
         assert!(rotate_selection(&mut state));
         assert_eq!(state.session.doc.undo_depth(), depth + 1);
+        assert_eq!(state.message, t!("msg-rotated"));
+        // The wall flipped: the same line walked the other way.
+        let wall_after = state.project().element(wall).and_then(|e| e.as_wall()).cloned().unwrap();
+        assert_eq!((wall_after.start, wall_after.end), (wall_before.end, wall_before.start));
         let (ElementKind::Component(a), Some(ElementKind::Component(b))) =
             (&before.kind, state.project().element(comp).map(|e| &e.kind))
         else {
@@ -4746,9 +5672,37 @@ mod tests {
         assert_eq!(b.rotation_deg, (a.rotation_deg + 90.0).rem_euclid(360.0));
         assert_eq!(a.position, b.position);
         assert!(matches!(state.project().element(door).map(|e| &e.kind), Some(ElementKind::Door(h)) if h.flip_facing));
+        // Walls alone flip, their doors going with them (facing the same way).
+        let facing = |state: &AppState| state.project().element(door).and_then(|e| e.as_hosted()).unwrap().flip_facing;
+        let was = facing(&state);
+        state.selection = [host, door].into_iter().collect();
+        assert!(rotate_selection(&mut state));
+        assert_eq!(state.message, t!("msg-walls-flipped"));
+        assert_eq!(facing(&state), !was, "the door went with its wall, not turned again");
         // Nothing turnable selected: no undo step.
-        state.selection = [wall].into_iter().collect();
+        let floor = pick(&state, |k| matches!(k, ElementKind::Floor(_)));
+        state.selection = [floor].into_iter().collect();
+        let depth = state.session.doc.undo_depth();
         assert!(!rotate_selection(&mut state));
+        assert_eq!(state.session.doc.undo_depth(), depth);
+    }
+
+    /// Space while drawing a wall swaps its sides: the wall runs from the
+    /// second point to the first, so its exterior is on the other side.
+    #[test]
+    fn a_flipped_wall_tool_draws_walls_the_other_way() {
+        let mut state = AppState::new(cc_core::Document::new(crate::actions::new_project()));
+        let level = state.project().levels[0].id;
+        let type_id = state.project().default_type(Category::Wall).unwrap();
+        let (a, b) = (DVec2::ZERO, DVec2::new(4.0, 0.0));
+        state.interaction.wall_flip = true;
+        create_wall(&mut state, level, type_id, a, b, 0.0);
+        let (_, w) = state.project().walls().last().unwrap();
+        assert_eq!((w.start, w.end), (b, a));
+        // An arc keeps its side of the line: its bulge changes sign with the direction.
+        create_wall(&mut state, level, type_id, a, b, 0.5);
+        let (_, w) = state.project().walls().find(|(_, w)| w.bulge != 0.0).unwrap();
+        assert_eq!((w.start, w.end, w.bulge), (b, a, -0.5));
     }
 
     #[test]
@@ -4938,54 +5892,5 @@ mod tests {
         state.interaction.tracked.clear();
         let s = snap_at(&mut state, Some(level), p, None, &[], 2000.0, false);
         assert!(s.is_free(), "{:?} without the view's elements", s.kind);
-    }
-
-    /// Issue #304: the Niche tool makes the project's first niche type and
-    /// places niches in the face of the wall clicked.
-    #[test]
-    fn the_niche_tool_places_niches_in_the_face_clicked() {
-        let mut state = AppState::new(cc_core::Document::new(crate::home::sample_project("casa_simples").unwrap()));
-        state.session.geometry();
-        assert!(state.project().default_type(Category::Niche).is_none());
-        crate::actions::activate_category_tool(&mut state, Category::Niche);
-        let niche = state.project().default_type(Category::Niche).expect("a niche type was made");
-        let tool = state.tool.clone();
-        assert!(matches!(tool, Tool::Hosted { category: Category::Niche, type_id } if type_id == niche));
-        assert_eq!(tool.key(), "tool-niche");
-        // The longest wall with no door or window (a niche over one cuts nothing).
-        let walls = state.session.geom().walls.iter().filter(|(_, g)| g.openings.is_empty() && g.curtain.is_none());
-        let (wall, g) = walls.max_by(|a, b| a.1.length.total_cmp(&b.1.length)).unwrap();
-        let (wall, g) = (*wall, g.clone());
-        assert!(g.length > 2.0, "room for two niches");
-        for (u, side) in [(0.3, 1.0), (0.7, -1.0)] {
-            let before = state.project().elements.len();
-            place_opening_3d(&mut state, &tool, wall, g.world(g.length * u, side * g.half));
-            assert_eq!(state.project().elements.len(), before + 1);
-            let new = state.selection.iter().next().copied().unwrap();
-            let e = state.project().element(new).unwrap();
-            assert!(matches!(&e.kind, ElementKind::Niche(h) if h.host == wall && h.flip_facing == (side < 0.0)));
-        }
-        // The wall is recessed, not opened, by them.
-        let after = &state.session.geometry().walls[&wall];
-        assert!(after.openings.is_empty());
-        assert_eq!(after.recesses.len(), 2);
-    }
-
-    /// A window tool clicked on a wall in a 3D view places the window there.
-    #[test]
-    fn windows_are_placed_on_walls_picked_in_3d() {
-        let mut state = AppState::new(cc_core::Document::new(crate::home::sample_project("casa_simples").unwrap()));
-        state.session.geometry();
-        let window = state.project().default_type(Category::Window).unwrap();
-        let (wall, g) = state.session.geom().walls.iter().max_by(|a, b| a.1.length.total_cmp(&b.1.length)).unwrap();
-        let (wall, point) = (*wall, g.world(g.length * 0.5, -g.half));
-        let before = state.project().elements.len();
-        let tool = Tool::Hosted { category: Category::Window, type_id: window };
-        place_opening_3d(&mut state, &tool, wall, point);
-        assert_eq!(state.project().elements.len(), before + 1);
-        let new = state.selection.iter().next().copied().unwrap();
-        let e = state.project().element(new).unwrap();
-        assert_eq!(e.as_hosted().map(|h| h.host), Some(wall));
-        assert!(matches!(&e.kind, ElementKind::Window(h) if h.flip_facing));
     }
 }

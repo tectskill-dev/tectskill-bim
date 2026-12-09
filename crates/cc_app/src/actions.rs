@@ -82,8 +82,7 @@ fn new_view(state: &mut AppState, kind: &str, level: Option<LevelId>, category: 
         end: None,
         depth: None,
         direction: None,
-        scale: None,
-        panel: None,
+        ..Default::default()
     };
     let id = run(state, command).as_ref().and_then(view_id)?;
     state.open_view(id);
@@ -155,15 +154,21 @@ pub fn sheet_of(project: &Project, view: ViewId) -> Option<ViewId> {
     views::sheet_of(project, view)
 }
 
-pub fn place_on_sheet(state: &mut AppState, sheet: ViewId, view: ViewId) {
-    run(state, views::SheetPlaceView { sheet: Ref::Id(sheet.0), view: Ref::Id(view.0), center: None });
+/// Place `view` on `sheet`; with `move_from_sheet`, take it off the sheet it
+/// is on first (one undo step).
+pub fn place_on_sheet(state: &mut AppState, sheet: ViewId, view: ViewId, move_from_sheet: bool) {
+    run(state, views::SheetPlaceView { sheet: Ref::Id(sheet.0), view: Ref::Id(view.0), center: None, move_from_sheet });
 }
 
 /// Place `view` on `sheet` centered at `center` (paper millimeters) and
 /// select the new viewport; errors (already on a sheet…) go to the status bar.
 pub fn place_on_sheet_at(state: &mut AppState, sheet: ViewId, view: ViewId, center: glam::DVec2) {
-    let command =
-        views::SheetPlaceView { sheet: Ref::Id(sheet.0), view: Ref::Id(view.0), center: Some([center.x, center.y]) };
+    let command = views::SheetPlaceView {
+        sheet: Ref::Id(sheet.0),
+        view: Ref::Id(view.0),
+        center: Some([center.x, center.y]),
+        move_from_sheet: false,
+    };
     if run(state, command).is_some() {
         let index = match state.project().view(sheet).map(|v| &v.kind) {
             Some(ViewKind::Sheet { viewports, .. }) => viewports.iter().position(|vp| vp.view == view),
@@ -238,17 +243,19 @@ pub fn activate_category_tool(state: &mut AppState, category: Category) {
     if category == Category::Niche && state.project().default_type(Category::Niche).is_none() {
         run_command(state, cc_engine::commands::niche::NicheTypeCreate::default());
     }
+    // A project without a wall opening type gets one.
+    if category == Category::WallOpening && state.project().default_type(Category::WallOpening).is_none() {
+        run_command(state, cc_engine::commands::wall_opening::WallOpeningTypeCreate::default());
+    }
     if category == Category::Sweep && state.project().default_type(Category::Sweep).is_none() {
         run_command(state, cc_engine::commands::sweep::SweepTypeCreate::default());
     }
     match Tool::for_category(state.project(), category) {
         Some(tool) => {
-            // Doors and windows also go on walls clicked in a 3D view.
-            let in_3d = matches!(tool, Tool::Hosted { .. })
-                && state
-                    .active_view
-                    .and_then(|v| state.project().view(v))
-                    .is_some_and(|v| matches!(v.kind, cc_core::ViewKind::ThreeD { .. }));
+            // Doors, windows and niches also go in walls in a 3D view, and
+            // walls are drawn there (see `place3d`).
+            let in_3d = crate::place3d::works_in_3d(&tool) && crate::modify3d::active_3d(state);
+            let hosted = matches!(tool, Tool::Hosted { .. });
             state.set_tool(tool);
             let in_plan = state.active_level().is_some();
             // Pipes and conduits show only in the plans of their discipline:
@@ -260,7 +267,8 @@ pub fn activate_category_tool(state: &mut AppState, category: Category) {
             }
             state.message = match () {
                 _ if in_plan => String::new(),
-                _ if in_3d => t!("hint-hosted"),
+                _ if in_3d && hosted => t!("hint-hosted"),
+                _ if in_3d => String::new(),
                 _ => t!("msg-open-plan"),
             };
         }
@@ -297,6 +305,8 @@ pub fn set_language(state: &mut AppState, lang: crate::i18n::Language) {
     }
     crate::i18n::set_language(lang);
     state.invalidate_drawings();
+    // The plugins' names, buttons and titles are read in the language at load.
+    crate::plugins_ui::load(state);
     state.message = t!("msg-language-changed");
 }
 
@@ -338,6 +348,8 @@ pub fn run_pending(state: &mut AppState, action: PendingAction) {
             }
         }
         PendingAction::ImportIfc => import_ifc(state),
+        #[cfg(feature = "rvt")]
+        PendingAction::ImportRvt => import_rvt(state),
         PendingAction::Close => close_project(state),
         PendingAction::Quit => state.quit_confirmed = true,
     }
@@ -345,19 +357,57 @@ pub fn run_pending(state: &mut AppState, action: PendingAction) {
 
 /// Close the project and return to the home screen.
 fn close_project(state: &mut AppState) {
-    state.replace_document(Document::new(new_project()));
+    state.close_document(Document::new(new_project()));
     state.project_open = false;
     state.show_home = true;
     state.message = t!("msg-project-closed");
 }
 
+/// The extensions Open takes: projects, IFC files and, with the `rvt` feature, Revit files.
+const OPENABLE: &[&str] = &[
+    "ccad",
+    "ifc",
+    #[cfg(feature = "rvt")]
+    "rvt",
+];
+
 pub fn open(state: &mut AppState) {
-    let Some(path) = file_dialog(state).pick_file() else { return };
+    let openable = if cfg!(feature = "rvt") { t!("file-filter-openable-rvt") } else { t!("file-filter-openable") };
+    let mut dialog = rfd::FileDialog::new()
+        .add_filter(openable, OPENABLE)
+        .add_filter(t!("file-filter"), &["ccad"])
+        .add_filter(t!("file-filter-ifc"), &["ifc"]);
+    if cfg!(feature = "rvt") {
+        dialog = dialog.add_filter(t!("file-filter-rvt"), &["rvt"]);
+    }
+    if let Some(dir) = state.prefs.projects_dir() {
+        dialog = dialog.set_directory(dir);
+    }
+    let Some(path) = dialog.pick_file() else { return };
     open_path(state, path);
 }
 
+fn has_extension(path: &std::path::Path, ext: &str) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(ext))
+}
+
+/// Whether Open takes `path`: a project, or a file it imports as a new project ([`OPENABLE`]).
+pub fn opens(path: &std::path::Path) -> bool {
+    OPENABLE.iter().any(|ext| has_extension(path, ext))
+}
+
 /// Open the project at `path`, read on a worker thread behind the progress dialog.
+/// An IFC or Revit file is imported as a new project instead.
 pub fn open_path(state: &mut AppState, path: std::path::PathBuf) {
+    if has_extension(&path, "ifc") {
+        import_ifc_path(state, path);
+        return;
+    }
+    #[cfg(feature = "rvt")]
+    if has_extension(&path, "rvt") {
+        import_rvt_path(state, path);
+        return;
+    }
     let (file, shown) = (path.clone(), path.clone());
     let run = move |s: &mut cc_engine::Session| s.run(project::ProjectOpen { path: file });
     let finish: crate::jobs::Finish = Box::new(move |state, result, doc| opened(state, path, result, doc));
@@ -399,7 +449,10 @@ pub fn save_component(state: &mut AppState, name: &str) {
         path.set_extension("ccomp");
     }
     match state.session.run(io::ComponentSave { component: name.to_string(), path: path.clone() }) {
-        Ok(_) => state.message = t!("msg-exported", "path" => path.display()),
+        Ok(_) => {
+            crate::home::push_recent(&mut state.recent_components, &path, state.prefs.recent_count);
+            state.message = t!("msg-exported", "path" => path.display());
+        }
         Err(e) => state.dialogs.error = Some(t!("msg-component-save-failed", "error" => e.message)),
     }
 }
@@ -425,6 +478,56 @@ pub fn load_component_path(state: &mut AppState, path: std::path::PathBuf) {
     crate::jobs::start(state, t!("job-loading-component"), path, crate::jobs::Base::Current, run, finish);
 }
 
+/// The home screen's *Open Component*: pick a `.ccomp` file and edit it (see [`edit_component_file`]).
+pub fn open_component_file(state: &mut AppState) {
+    let dialog = rfd::FileDialog::new().add_filter(t!("file-filter-component"), &["ccomp"]);
+    let Some(path) = dialog.pick_file() else { return };
+    edit_component_file(state, path);
+}
+
+/// Edit the component file at `path` from the home screen: it joins the open project (a new one
+/// when none is open) and opens in the component environment, where *Save Component* writes it.
+pub fn edit_component_file(state: &mut AppState, path: std::path::PathBuf) {
+    ensure_project(state);
+    crate::home::push_recent(&mut state.recent_components, &path, state.prefs.recent_count);
+    let file = path.clone();
+    let run = move |s: &mut cc_engine::Session| s.run(io::ComponentLoad { path: file });
+    let finish: crate::jobs::Finish = Box::new(|state, result, _| {
+        let first = result.as_ref().ok().and_then(|out| out["types"].get(0)?.as_u64());
+        match first {
+            Some(first) => crate::component_env::open_on(state, cc_core::ElementTypeId(first), None),
+            None => component_loaded(state, result),
+        }
+    });
+    crate::jobs::start(state, t!("job-loading-component"), path, crate::jobs::Base::Current, run, finish);
+}
+
+/// The home screen's *New Component*: the New Component dialog over the open project (a new one
+/// when none is open).
+pub fn new_component_from_home(state: &mut AppState) {
+    ensure_project(state);
+    crate::new_component_dialog::open(state);
+}
+
+/// Leave the home screen for the open project, or for a new one (of the measurement system the
+/// New Project dialog picks first) when none is open.
+fn ensure_project(state: &mut AppState) {
+    if !state.project_open {
+        run_pending(state, PendingAction::New(state.prefs.new_project_system));
+    }
+    state.show_home = false;
+}
+
+/// Load a component prepared by a Plugin API 3 catalog provider (e.g. `gltf_component_load`).
+pub fn load_catalog_component(state: &mut AppState, load: crate::plugin_catalog::PreparedLoad) {
+    let command = load.command;
+    let args = load.args;
+    let path = load.path;
+    let run = move |s: &mut cc_engine::Session| s.execute(&command, args);
+    let finish: crate::jobs::Finish = Box::new(|state, result, _| component_loaded(state, result));
+    crate::jobs::start(state, t!("job-loading-component"), path, crate::jobs::Base::Current, run, finish);
+}
+
 fn component_loaded(state: &mut AppState, result: cc_engine::Result<serde_json::Value>) {
     match result {
         Ok(out) => {
@@ -441,7 +544,10 @@ fn component_loaded(state: &mut AppState, result: cc_engine::Result<serde_json::
                 }
                 state.set_tool(match state.project().element_type(type_id).map(|t| t.category()) {
                     Some(
-                        category @ (cc_core::Category::Door | cc_core::Category::Window | cc_core::Category::Niche),
+                        category @ (cc_core::Category::Door
+                        | cc_core::Category::Window
+                        | cc_core::Category::Niche
+                        | cc_core::Category::WallOpening),
                     ) => crate::tools::Tool::Hosted { category, type_id },
                     _ => crate::tools::Tool::Component { type_id },
                 });
@@ -482,10 +588,48 @@ fn import_ifc(state: &mut AppState) {
         dialog = dialog.set_directory(dir);
     }
     let Some(path) = dialog.pick_file() else { return };
+    import_ifc_path(state, path);
+}
+
+/// Replace the document with a project imported from the IFC file at `path`.
+fn import_ifc_path(state: &mut AppState, path: std::path::PathBuf) {
     let (file, shown) = (path.clone(), path.clone());
     let run = move |s: &mut cc_engine::Session| s.run(io::IfcImport { path: file });
     let finish: crate::jobs::Finish = Box::new(move |state, result, doc| ifc_imported(state, path, result, doc));
     crate::jobs::start(state, t!("job-importing-ifc"), shown, crate::jobs::Base::Fresh, run, finish);
+}
+
+/// Replace the document with a project converted from a Revit file. The
+/// result has no file path: saving asks where to write the `.ccad`.
+#[cfg(feature = "rvt")]
+fn import_rvt(state: &mut AppState) {
+    let mut dialog = rfd::FileDialog::new().add_filter(t!("file-filter-rvt"), &["rvt"]);
+    if let Some(dir) = state.prefs.projects_dir() {
+        dialog = dialog.set_directory(dir);
+    }
+    let Some(path) = dialog.pick_file() else { return };
+    import_rvt_path(state, path);
+}
+
+/// Replace the document with a project converted from the Revit file at `path`.
+/// The converter's notes are English text: the message gives their count.
+#[cfg(feature = "rvt")]
+fn import_rvt_path(state: &mut AppState, path: std::path::PathBuf) {
+    let (file, shown) = (path.clone(), path.clone());
+    let run = move |s: &mut cc_engine::Session| s.run(io::RvtImport { path: file, timeout: None });
+    let finish: crate::jobs::Finish = Box::new(move |state, result, doc| {
+        let converted = result.as_ref().map(|r| r["converted"].clone()).unwrap_or_default();
+        let boxes = converted["boxes"].as_u64().unwrap_or(0);
+        let notes = converted["notes"].as_array().map_or(0, Vec::len);
+        ifc_imported(state, path, result, doc);
+        if boxes > 0 {
+            state.message = format!("{} {}", state.message, t!("msg-rvt-boxes", "count" => boxes));
+        }
+        if notes > 0 {
+            state.message = format!("{} {}", state.message, t!("msg-rvt-notes", "count" => notes));
+        }
+    });
+    crate::jobs::start(state, t!("job-importing-rvt"), shown, crate::jobs::Base::Fresh, run, finish);
 }
 
 fn ifc_imported(
@@ -526,6 +670,17 @@ pub fn export_ifc(state: &mut AppState) {
         Ok(_) => state.message = t!("msg-exported", "path" => path.display()),
         Err(e) => state.dialogs.error = Some(t!("msg-export-failed", "error" => e.message)),
     }
+}
+
+/// The 3D view a glTF export writes: the active view when it is one, else
+/// the project's first; `None` when it has no 3D view.
+pub fn gltf_view(state: &AppState) -> Option<ViewId> {
+    let project = state.project();
+    let is_3d = |id: ViewId| project.view(id).is_some_and(|v| v.kind.takes_render());
+    state
+        .active_view
+        .filter(|id| is_3d(*id))
+        .or_else(|| project.views.values().find(|v| v.kind.takes_render()).map(|v| v.id))
 }
 
 /// Vector formats a sheet can be exported to.
@@ -592,8 +747,13 @@ pub fn export_image(state: &mut AppState) {
     if path.extension().is_none() {
         path.set_extension("png");
     }
-    let command =
-        io::ViewExport { view: Ref::Id(id.0), path: path.clone(), format: Some("png".into()), dpi: Some(IMAGE_DPI) };
+    let command = io::ViewExport {
+        view: Ref::Id(id.0),
+        path: path.clone(),
+        format: Some("png".into()),
+        dpi: Some(IMAGE_DPI),
+        hidden_lines: None,
+    };
     match state.session.run(command) {
         Ok(_) => state.message = t!("msg-exported", "path" => path.display()),
         Err(e) => state.dialogs.error = Some(t!("msg-export-failed", "error" => e.message)),
@@ -614,7 +774,13 @@ pub fn export_dxf(state: &mut AppState) {
     if path.extension().is_none() {
         path.set_extension("dxf");
     }
-    let command = io::ViewExport { view: Ref::Id(id.0), path: path.clone(), format: Some("dxf".into()), dpi: None };
+    let command = io::ViewExport {
+        view: Ref::Id(id.0),
+        path: path.clone(),
+        format: Some("dxf".into()),
+        dpi: None,
+        hidden_lines: None,
+    };
     match state.session.run(command) {
         Ok(_) => state.message = t!("msg-exported", "path" => path.display()),
         Err(e) => state.dialogs.error = Some(t!("msg-export-failed", "error" => e.message)),
@@ -624,7 +790,7 @@ pub fn export_dxf(state: &mut AppState) {
 // --- Macros ---
 
 /// The macro file dialog, starting in the macros folder when one is set.
-fn macro_dialog(state: &AppState) -> rfd::FileDialog {
+pub(crate) fn macro_dialog(state: &AppState) -> rfd::FileDialog {
     let dialog = rfd::FileDialog::new().add_filter(t!("file-filter-macro"), &["ccmacro", "jsonl", "json"]);
     match state.prefs.macro_dir() {
         Some(dir) => dialog.set_directory(dir),
@@ -663,7 +829,7 @@ pub fn run_macro(state: &mut AppState) {
 }
 
 /// Largest macro file read (macros are lists of commands).
-const MAX_MACRO_BYTES: u64 = 32 << 20;
+pub(crate) const MAX_MACRO_BYTES: u64 = 32 << 20;
 
 /// Run the macro at `path` (see [`run_macro`]).
 pub fn run_macro_file(state: &mut AppState, path: &std::path::Path) {
@@ -948,7 +1114,8 @@ pub fn export_analytical(state: &mut AppState) {
     if path.extension().is_none() {
         path.set_extension("json");
     }
-    match state.session.run(cc_engine::commands::analytical::AnalyticalExport { path: path.clone() }) {
+    let export = cc_engine::commands::analytical::AnalyticalExport { path: path.clone(), arc_segments: None };
+    match state.session.run(export) {
         Ok(_) => state.message = t!("msg-exported", "path" => path.display()),
         Err(e) => state.dialogs.error = Some(t!("msg-export-failed", "error" => e.message)),
     }
@@ -965,9 +1132,43 @@ pub fn typical_rebar(state: &mut AppState) {
         .map(|id| id.0)
         .collect();
     let level = if elements.is_empty() { state.active_level().map(|l| Ref::Id(l.0)) } else { None };
-    if let Some(out) = run(state, cc_engine::commands::rebar::RebarTypical { elements, level }) {
+    if let Some(out) = run(state, cc_engine::commands::rebar::RebarTypical { elements, level, ..Default::default() }) {
         let count = out["created"].as_array().map_or(0, Vec::len);
         let skipped = out["skipped"].as_u64().unwrap_or(0);
+        state.message = t!("msg-rebar-placed", "count" => count, "skipped" => skipped);
+    }
+}
+
+/// Reinforce the selected pile caps, or the active level's caps that have no reinforcement.
+pub fn pile_cap_rebar(state: &mut AppState) {
+    let project = state.project();
+    let caps: Vec<u64> = state.selection.iter().filter(|id| project.is_pile_cap(**id)).map(|id| id.0).collect();
+    let level = if caps.is_empty() { state.active_level().map(|l| Ref::Id(l.0)) } else { None };
+    let command = cc_engine::commands::pile_rebar::PileCapRebarCreate { caps, level, ..Default::default() };
+    if let Some(out) = run(state, command) {
+        let count = out["created"].as_array().map_or(0, Vec::len);
+        let skipped = out["skipped"].as_array().map_or(0, Vec::len);
+        state.message = t!("msg-rebar-placed", "count" => count, "skipped" => skipped);
+    }
+}
+
+/// Reinforce the selected piles and the piles of the selected caps, or the
+/// active level's piles that have no reinforcement.
+pub fn pile_rebar(state: &mut AppState) {
+    let project = state.project();
+    let pick = |cap: bool| -> Vec<u64> {
+        let fits = |id: ElementId| match cap {
+            true => project.is_pile_cap(id),
+            false => matches!(project.element(id).map(|e| &e.kind), Some(cc_core::ElementKind::Pile(_))),
+        };
+        state.selection.iter().filter(|id| fits(**id)).map(|id| id.0).collect()
+    };
+    let (piles, caps) = (pick(false), pick(true));
+    let level = if piles.is_empty() && caps.is_empty() { state.active_level().map(|l| Ref::Id(l.0)) } else { None };
+    let command = cc_engine::commands::pile_rebar::PileRebarCreate { piles, caps, level, ..Default::default() };
+    if let Some(out) = run(state, command) {
+        let count = out["created"].as_array().map_or(0, Vec::len);
+        let skipped = out["skipped"].as_array().map_or(0, Vec::len);
         state.message = t!("msg-rebar-placed", "count" => count, "skipped" => skipped);
     }
 }
@@ -1178,6 +1379,130 @@ pub fn terrain_on_level(state: &AppState) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_takes_projects_and_ifc_files() {
+        use std::path::Path;
+        assert!(opens(Path::new("house.ccad")));
+        assert!(opens(Path::new("P0032_EXT.IFC")));
+        assert_eq!(opens(Path::new("P0032_EXT.rvt")), cfg!(feature = "rvt"));
+        assert!(!opens(Path::new("plan.dxf")));
+        assert!(!opens(Path::new("ifc")));
+    }
+
+    /// Opening an IFC file, from Open, a drop or the command line, imports it as a new project.
+    #[test]
+    fn opening_an_ifc_file_imports_it() {
+        let mut source = AppState::new(Document::new(new_project()));
+        run_command(
+            &mut source,
+            cc_engine::commands::create::WallCreate { start: [0.0, 0.0], end: [5.0, 0.0], ..Default::default() },
+        )
+        .unwrap();
+        let path = std::env::temp_dir().join(format!("ccad-open-{}.ifc", std::process::id()));
+        source.session.run(io::IfcExport { path: path.clone() }).unwrap();
+
+        let mut state = AppState::new(Document::new(new_project()));
+        open_path(&mut state, path.clone());
+        crate::jobs::wait(&mut state);
+        std::fs::remove_file(&path).ok();
+        assert!(state.dialogs.error.is_none(), "{:?}", state.dialogs.error);
+        assert_eq!(state.project().walls().count(), 1);
+        assert!(state.session.doc.path.is_none(), "an imported project has no file yet");
+    }
+
+    /// Revit files, with the `rvt` feature. `rvt_import` runs this test
+    /// binary as its converter: [`converter`](rvt::converter) with `rvt-to-ifc`'s arguments.
+    #[cfg(feature = "rvt")]
+    mod rvt {
+        use super::*;
+
+        #[test]
+        #[ignore = "the converter of the Revit tests, run as a child process"]
+        fn converter() {
+            let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+            let Some(at) = args.iter().position(|a| a == "--") else { return };
+            std::process::exit(i32::from(cc_engine::rvt::child_main(&args[at + 1..])));
+        }
+
+        fn use_test_converter() {
+            let args = ["--exact", "actions::tests::rvt::converter", "--ignored", "--quiet", "--"];
+            cc_engine::rvt::set_converter(Some(cc_engine::rvt::Converter {
+                program: std::env::current_exe().unwrap(),
+                args: args.iter().map(Into::into).collect(),
+            }));
+        }
+
+        /// A file dropped on the window.
+        #[derive(Debug)]
+        struct Dropped(std::path::PathBuf);
+
+        impl egui::DroppedFile for Dropped {
+            fn path(&self) -> &std::path::Path {
+                &self.0
+            }
+            fn bytes(&self) -> Result<Vec<u8>, String> {
+                std::fs::read(&self.0).map_err(|e| e.to_string())
+            }
+        }
+
+        fn synthetic() -> std::path::PathBuf {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../cc_rvt/tests/fixtures/synthetic.rvt")
+        }
+
+        /// Opening a Revit file converts and imports it as a new project.
+        #[test]
+        fn opening_a_revit_file_imports_it() {
+            use_test_converter();
+            let mut state = AppState::new(Document::new(new_project()));
+            open_path(&mut state, synthetic());
+            crate::jobs::wait(&mut state);
+            assert!(state.dialogs.error.is_none(), "{:?}", state.dialogs.error);
+            assert!(state.session.doc.path.is_none(), "an imported project has no file yet");
+        }
+
+        /// A truncated or corrupted Revit file, opened or dropped, is an error
+        /// message and the open project stays, also after confirming to discard it.
+        #[test]
+        fn a_damaged_revit_file_keeps_the_open_project() {
+            use_test_converter();
+            let data = std::fs::read(synthetic()).unwrap();
+            let mut corrupted = data.clone();
+            corrupted[..512].fill(0x5a);
+            let dir = std::env::temp_dir();
+            let truncated_path = dir.join(format!("ccad-truncated-{}.rvt", std::process::id()));
+            let corrupted_path = dir.join(format!("ccad-corrupted-{}.rvt", std::process::id()));
+            std::fs::write(&truncated_path, &data[..data.len() / 3]).unwrap();
+            std::fs::write(&corrupted_path, &corrupted).unwrap();
+
+            let mut state = AppState::new(Document::new(new_project()));
+            run_command(
+                &mut state,
+                cc_engine::commands::create::WallCreate { start: [0.0, 0.0], end: [5.0, 0.0], ..Default::default() },
+            )
+            .unwrap();
+
+            open_path(&mut state, truncated_path.clone());
+            crate::jobs::wait(&mut state);
+            assert!(state.dialogs.error.take().is_some(), "opening a truncated file is an error");
+            assert_eq!(state.project().walls().count(), 1);
+
+            let ctx = egui::Context::default();
+            let dropped: egui::DroppedFileHandle = std::sync::Arc::new(Dropped(corrupted_path.clone()));
+            ctx.begin_pass(egui::RawInput { dropped_files: vec![dropped], ..Default::default() });
+            crate::cad_ui::dropped_files(&ctx, &mut state);
+            ctx.end_pass().textures_delta.clear();
+            let confirm = state.dialogs.confirm.take();
+            assert!(matches!(confirm, Some(PendingAction::OpenPath(_))), "the unsaved project asks first");
+            run_pending(&mut state, confirm.unwrap());
+            crate::jobs::wait(&mut state);
+            std::fs::remove_file(&truncated_path).ok();
+            std::fs::remove_file(&corrupted_path).ok();
+            assert!(state.dialogs.error.is_some(), "dropping a corrupted file is an error");
+            assert_eq!(state.project().walls().count(), 1);
+            assert!(state.session.doc.is_dirty(), "the open project keeps its unsaved changes");
+        }
+    }
 
     #[test]
     fn a_recorded_macro_replays_on_another_project() {

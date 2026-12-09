@@ -31,10 +31,14 @@ pub mod graph_binding;
 pub mod graphics;
 pub mod grid;
 mod ids;
+pub mod interior;
+pub mod layer_extent;
+pub mod level_head;
 pub mod level_mark;
 pub mod lightning;
 pub mod mass;
 pub mod material;
+pub mod material_library;
 pub mod member_host;
 pub mod mep;
 pub mod openings;
@@ -44,6 +48,11 @@ pub mod pat;
 mod persist;
 pub mod phase;
 pub mod pile;
+pub mod pipe_catalog;
+pub mod pipe_file;
+pub mod pipe_series;
+mod pipe_series_project;
+pub mod plugin_data;
 pub mod profile;
 pub mod profile_catalog;
 pub mod profile_sweep;
@@ -64,12 +73,14 @@ pub mod shaft;
 pub mod site;
 pub mod sketch;
 pub mod sketch_edit;
+pub mod spline;
 pub mod stair;
 pub mod steel_building;
 pub mod structural_material;
 pub mod structural_profile;
 pub mod sun;
 pub mod sweep;
+pub mod tag;
 mod template_spec;
 pub use template_spec::Defaults;
 pub mod title_block;
@@ -79,8 +90,13 @@ pub mod truss;
 mod types;
 pub mod units;
 mod view;
+pub mod view_mark;
+pub mod wall_flip;
 pub mod wall_framing;
 pub mod wall_ops;
+pub mod wall_profile;
+pub mod wall_slant;
+pub mod wall_spline;
 
 pub use cad::{CadColorMode, CadDrawing, CadImport, CadLayer, CadPrim, CadUnit};
 pub use callout::{Callout, CropBox};
@@ -95,21 +111,22 @@ pub use design_option::{DesignOption, OptionSet};
 pub use detail::{DetailLine, DetailStyle, LineStyleDef, LineStyleRef};
 pub use detail_component::DetailComponent;
 pub use dim_refs::{DimRef, Projection, RefAnchor, RefHeight, RefTarget};
-pub use document::{Document, EditCtx, Transaction};
+pub use document::{Document, EditCtx, ElementChanges, HistoryMark, Transaction};
 pub use element::{
-    BarEnd, BarFace, Beam, BeamLateral, BeamVertical, Ceiling, Column, Component, Dimension, DimensionKind, Element,
-    ElementKind, FaceBars, Floor, Foundation, FoundationShape, Grid, Hosted, Leader, LeaderSymbol, LocationLine,
-    Railing, Ramp, Rebar, RebarLayout, Roof, RoofShape, Room, ShapedRebar, SpacingZone, Splice, Stair, TextNote, Wall,
-    WallSide, WallTop, slab_bars, wall_bars,
+    AnchorHook, Anchorage, BarEnd, BarFace, BaseSupport, Beam, BeamLateral, BeamVertical, Ceiling, Column, Component,
+    Dimension, DimensionKind, Element, ElementKind, FaceBars, Floor, Foundation, FoundationShape, Grid, Hosted, Leader,
+    LeaderSymbol, LocationLine, Railing, Ramp, Rebar, RebarLayout, Roof, RoofShape, Room, ShapedRebar, SpacingZone,
+    Splice, Stagger, Stair, StirrupHooks, TextNote, Wall, WallSide, WallTop, pile_bars, slab_bars, wall_bars,
 };
 pub use fill_pattern::{FillPattern, FillPatternKind, PatternLine};
 pub use graphics::{
-    CategoryGraphics, FillGraphics, FilterOp, FilterParam, FilterRule, FilterUse, GraphicOverride, LineGraphics,
-    LinePattern, TemplateIncludes, TemporaryVisibility, ViewFilter, ViewGraphics, ViewTemplate,
+    CategoryGraphics, FillGraphics, FilterOp, FilterParam, FilterRule, FilterUse, GraphicOverride, LayerLines,
+    LineGraphics, LinePattern, TemplateIncludes, TemporaryVisibility, ViewFilter, ViewGraphics, ViewTemplate,
+    has_layer_lines,
 };
 pub use ids::{
     BrowserSchemeId, ElementId, ElementTypeId, FillPatternId, FilterId, GroupId, LevelId, LineStyleId, OptionId,
-    OptionSetId, PhaseFilterId, PhaseId, ProfileId, SystemId, TemplateId, Uid, ViewId,
+    OptionSetId, PhaseFilterId, PhaseId, PipeSeriesId, ProfileId, SystemId, TemplateId, Uid, ViewId,
 };
 pub use lightning::{ConductorRole, LightningConductor, LpsClass};
 pub use material::{Material, MaterialClass, Pattern, PatternFill};
@@ -119,6 +136,7 @@ pub use persist::{
     load_with_repairs, load_with_repairs_localized, read_to_string_limited, save, to_ron,
 };
 pub use phase::{Phase, PhaseDisplay, PhaseFilter, PhaseGraphics, PhaseState, PhaseStatus};
+pub use pipe_series::{CatalogFitting, FittingRowKind, PipeJoint, PipeMaterial, PipeSeries, PipeSize, PipeUse};
 pub use profile::{ProfilePoint, SketchPlane};
 pub use project::{
     Group, Level, Project, ProjectField, ProjectInfo, can_join_geometry, join_priority, template_default,
@@ -145,8 +163,9 @@ pub use types::{
 };
 pub use units::{AreaUnit, LengthUnit, MeasurementSystem, NumberStyle, SlopeUnit, Units, VolumeUnit};
 pub use view::{
-    CameraState, DetailLevel, Direction, Looking, MAX_PAPER_MM, MAX_SECTION_SEGMENT, MIN_PAPER_MM, MepDiscipline,
-    SheetSize, Underlay, UnderlayLevel, UnderlayPlan, View, ViewCategory, ViewKind, Viewport, VisualStyle,
+    CameraProjection, CameraState, DetailLevel, Direction, Looking, MAX_PAPER_MM, MAX_SECTION_SEGMENT, MIN_PAPER_MM,
+    MepDiscipline, ShadingSettings, SheetSize, Underlay, UnderlayLevel, UnderlayPlan, VIEW_FOV_DEG, View, ViewCategory,
+    ViewKind, Viewport, VisualStyle,
 };
 
 pub use glam::{DVec2, DVec3};

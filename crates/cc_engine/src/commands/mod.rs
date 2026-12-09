@@ -30,11 +30,14 @@ pub mod framing;
 pub mod graph;
 pub mod graphics;
 pub mod grid_frame;
+pub mod interior;
 pub mod io;
+pub mod level_heads;
 pub mod level_mark;
 pub mod levels;
 pub mod lightning;
 pub mod line_style;
+pub mod macros;
 pub mod mass;
 pub mod materials;
 pub mod mep;
@@ -43,7 +46,10 @@ pub mod niche;
 pub mod pad;
 pub mod paint;
 pub mod phases;
+pub mod pile_rebar;
 pub mod piles;
+pub mod pipes;
+pub mod plugin_data;
 pub mod profiles;
 pub mod project;
 pub mod query;
@@ -51,6 +57,7 @@ pub mod ramp;
 pub mod rebar;
 pub mod region;
 pub mod render;
+pub mod roof_join;
 pub mod roofing;
 pub mod schedule;
 pub mod shaft;
@@ -65,12 +72,19 @@ pub mod structure;
 pub mod structure_material;
 pub mod sun;
 pub mod sweep;
+pub mod tags;
 pub mod topography;
 pub mod types;
 pub mod valve;
+pub mod view_marks;
 pub mod views;
+pub mod wall_draw;
 pub mod wall_framing;
+pub mod wall_opening;
+pub mod wall_profile;
 pub mod wall_rebar;
+pub(crate) mod wall_slant;
+pub(crate) mod wall_spline;
 
 use crate::error::{EngineError, Result};
 use crate::session::Session;
@@ -86,6 +100,11 @@ pub(crate) fn edit<R>(s: &mut Session, tx: String, f: impl FnOnce(&mut EditCtx) 
 
 /// The project is consistent: repairing a copy would change nothing.
 pub(crate) fn check(p: &Project) -> Result<()> {
+    // A locked dimension the edit would change (#447).
+    let broken = p.elements.values().any(|e| matches!(&e.kind, ElementKind::Dimension(d) if d.breaks_lock()));
+    if broken {
+        return Err(EngineError::rejected(crate::t!("msg-dim-locked")));
+    }
     match p.repairs_needed() {
         0 => Ok(()),
         n => Err(EngineError::rejected(format!("the edit would leave the model invalid ({n} problems)"))),
@@ -107,6 +126,7 @@ pub(crate) fn add_element(e: &mut EditCtx, level: LevelId, type_id: ElementTypeI
         phase_demolished: None,
         design_option: None,
         paints: Vec::new(),
+        plugin_data: Default::default(),
     };
     if matches!(element.category(), Category::Door | Category::Window) {
         element.mark = e.project().next_mark(element.category());
@@ -258,7 +278,25 @@ pub(crate) fn patch_variant<T: serde::Serialize + serde::de::DeserializeOwned>(v
     } else {
         json!({ name: fields })
     };
-    serde_json::from_value(rebuilt).map_err(|e| EngineError::invalid(format!("invalid params: {e}")))
+    from_value_strict(rebuilt, "invalid params")
+}
+
+/// Read `value` as a `T`, refusing a field `T` does not have (at any depth)
+/// instead of dropping it: a patch merged into a value's own fields only
+/// adds unknown ones through the patch, so a typo or a field of another
+/// version is reported, never silently lost.
+pub(crate) fn from_value_strict<T: serde::de::DeserializeOwned>(value: Value, what: &str) -> Result<T> {
+    let mut unknown: Vec<String> = Vec::new();
+    // Paths without serde's `?` steps (enum variants, options): `layout.Ties.faces`.
+    let clean = |path: &serde_ignored::Path| {
+        path.to_string().split('.').filter(|step| *step != "?").collect::<Vec<_>>().join(".")
+    };
+    let result: T = serde_ignored::deserialize(value, |path| unknown.push(clean(&path)))
+        .map_err(|e: serde_json::Error| EngineError::invalid(format!("{what}: {e}")))?;
+    match unknown.first() {
+        Some(field) => Err(EngineError::invalid(format!("unknown field `{field}`"))),
+        None => Ok(result),
+    }
 }
 
 /// Apply a merge patch to a whole serializable value.

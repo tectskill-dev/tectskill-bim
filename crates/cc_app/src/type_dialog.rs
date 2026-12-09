@@ -20,6 +20,10 @@ fn key(parts: impl Hash) -> u64 {
     h.finish()
 }
 
+/// The dialog's width while a wall type's layers table, with each layer's
+/// base offset and height, is open.
+const WALL_LAYERS_WIDTH: f32 = 780.0;
+
 fn finish(state: &mut AppState, r: &egui::Response) {
     if r.drag_stopped() || r.lost_focus() {
         state.session.doc.break_merge();
@@ -40,10 +44,15 @@ pub fn show(ctx: &Context, state: &mut AppState) {
     crate::dialog::session::begin(state);
     let mut ok = 0;
     let max_height = (ctx.content_rect().height() - 320.0).clamp(240.0, 560.0);
-    let response = crate::dialog::Dialog::new("type-editor", t!("dlg-type")).width(580.0).show(
+    // A wall type's layers table has two more columns (each layer's extent): wider while it is open.
+    let wall_layers = state.dialogs.type_layers_open
+        && matches!(ty.data, TypeData::Wall { curtain: None, .. })
+        && !ty.layers().is_empty();
+    let width = if wall_layers { WALL_LAYERS_WIDTH } else { 580.0 };
+    let response = crate::dialog::Dialog::new("type-editor", t!("dlg-type")).width(width).show(
         ctx,
         |ui| {
-            header(ui, state, &ty);
+            ui.scope(|ui| header(ui, state, &ty));
             ui.add_space(6.0);
             ui.label(theme::muted(t!("type-parameters")).size(12.0));
             egui::Frame::new().stroke(egui::Stroke::new(1.0, PALETTE.border)).show(ui, |ui| {
@@ -73,22 +82,47 @@ pub fn show(ctx: &Context, state: &mut AppState) {
     }
 }
 
-/// Family (category), type selector and the Duplicate / Rename buttons.
+/// Width of `text` on one line in the body font of `ui`.
+fn text_width(ui: &Ui, text: &str) -> f32 {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    ui.painter().layout_no_wrap(text.to_owned(), font, PALETTE.text).size().x
+}
+
+/// Category, the type selector and the Duplicate / Rename buttons: labels in one column, the
+/// selector beside Duplicate and Rename under it, both buttons as wide as the longer label so
+/// neither wraps.
 fn header(ui: &mut Ui, state: &mut AppState, ty: &ElementType) {
+    const ROW_H: f32 = 24.0;
+    const GAP: f32 = 10.0;
     let tid = ty.id;
     let category = ty.category();
-    egui::Grid::new("type-header").num_columns(3).striped(false).spacing([10.0, 8.0]).show(ui, |ui| {
-        ui.label(theme::muted(t!("type-category")));
-        ui.label(RichText::new(actions::t_category(category)).color(PALETTE.text));
-        ui.label("");
-        ui.end_row();
+    let (category_label, type_label) = (t!("type-category"), t!("type-type"));
+    let (duplicate_label, rename_label) = (t!("type-duplicate"), t!("type-rename"));
+    let label_w = text_width(ui, &category_label).max(text_width(ui, &type_label)) + 4.0;
+    let pad = 2.0 * ui.spacing().button_padding.x + 8.0;
+    let button_w = (text_width(ui, &duplicate_label).max(text_width(ui, &rename_label)) + pad).max(96.0);
+    let field_w = (ui.available_width() - label_w - button_w - 2.0 * GAP - 2.0).max(160.0).floor();
+    // A cell of the header, `width` wide and one row high, its content left-aligned and centered vertically.
+    let cell = |ui: &mut Ui, width: f32, text: RichText| {
+        let size = egui::vec2(width, ROW_H);
+        ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.set_min_size(size);
+            ui.add(egui::Label::new(text).truncate())
+        });
+    };
+    let label = |ui: &mut Ui, text: &str| cell(ui, label_w, theme::muted(text));
+    let button = |ui: &mut Ui, text: &str| ui.add(egui::Button::new(text).min_size(egui::vec2(button_w, ROW_H)));
+    ui.spacing_mut().item_spacing = egui::vec2(GAP, 6.0);
 
-        ui.label(theme::muted(t!("type-type")));
-        let button_w = 110.0;
-        let field_w = (ui.available_width() - button_w - 12.0).max(200.0);
+    ui.horizontal(|ui| {
+        label(ui, &category_label);
+        cell(ui, field_w, RichText::new(actions::t_category(category)).color(PALETTE.text));
+    });
+    ui.horizontal(|ui| {
+        label(ui, &type_label);
         match state.dialogs.type_rename.take() {
             Some(mut name) => {
-                let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(field_w));
+                let r = ui.add_sized([field_w, ROW_H], egui::TextEdit::singleline(&mut name));
                 // Focus once: the user may then click another field, which
                 // confirms the name.
                 let starting = std::mem::take(&mut state.dialogs.type_rename_focus);
@@ -122,17 +156,21 @@ fn header(ui: &mut Ui, state: &mut AppState, ty: &ElementType) {
                 }
             }
         }
-        ui.vertical(|ui| {
-            if ui.add_sized([button_w, 24.0], egui::Button::new(t!("type-duplicate"))).clicked() {
-                duplicate(state, ty);
-            }
-            if ui.add_sized([button_w, 24.0], egui::Button::new(t!("type-rename"))).clicked() {
+        if button(ui, &duplicate_label).clicked() {
+            duplicate(state, ty);
+        }
+    });
+    // Under Duplicate: both end at the right edge of the selector's row.
+    ui.allocate_ui_with_layout(
+        egui::vec2(label_w + field_w + button_w + 2.0 * GAP, ROW_H),
+        egui::Layout::right_to_left(egui::Align::Center),
+        |ui| {
+            if button(ui, &rename_label).clicked() {
                 state.dialogs.type_rename = Some(ty.name.clone());
                 state.dialogs.type_rename_focus = true;
             }
-        });
-        ui.end_row();
-    });
+        },
+    );
 }
 
 /// Copy the type under a new name; selected instances of it switch to the copy.
@@ -193,6 +231,119 @@ fn size_row(
     finish(state, &r);
 }
 
+/// A small length as shown in a read-only row (millimeters, inches in imperial projects).
+fn small(v: f64) -> String {
+    cc_views::format::size(v, cc_views::format::MetricSize::Mm(1))
+}
+
+/// A pipe type: its series and size (or *Free*), the size's outside and
+/// inside diameters, wall and pressure class read-only; a free type keeps
+/// its diameter and an inside diameter of its own. *Load from catalog…*
+/// opens the Pipe Catalog over these properties.
+fn pipe_rows(ui: &mut Ui, state: &mut AppState, ty: &ElementType) {
+    let TypeData::Pipe { diameter, series, size, inside, .. } = &ty.data else { return };
+    let tid = ty.id;
+    let project = state.project();
+    let all: Vec<(cc_core::PipeSeriesId, String)> =
+        project.pipe_series.values().map(|s| (s.id, s.name.clone())).collect();
+    let row_of = project.pipe_row(&ty.data).map(|(s, r)| (s.clone(), r.clone()));
+    section(ui, "type-pipe-series", t!("section-pipe-series"), |ui| {
+        let current = series.and_then(|id| all.iter().find(|(s, _)| *s == id)).map(|(_, n)| n.clone());
+        let mut choice = *series;
+        let mut open_catalog = false;
+        row(ui, &t!("col-pipe-series"), |ui| {
+            egui::ComboBox::from_id_salt(("pipe-series", tid.0))
+                .selected_text(current.unwrap_or_else(|| t!("pipe-series-free")))
+                .width(260.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut choice, None, t!("pipe-series-free"));
+                    for (id, name) in &all {
+                        ui.selectable_value(&mut choice, Some(*id), name);
+                    }
+                    ui.separator();
+                    open_catalog = ui.selectable_label(false, t!("pipe-catalog-load-more")).clicked();
+                });
+        });
+        if open_catalog {
+            crate::pipe_catalog_dialog::open(state);
+        }
+        if choice != *series {
+            // Another series: the size nearest the type's diameter.
+            let near = choice.and_then(|id| state.project().pipe_series.get(&id)).and_then(|s| {
+                s.pipes.iter().min_by(|a, b| (a.de - diameter).abs().total_cmp(&(b.de - diameter).abs())).cloned()
+            });
+            update(state, tid, "pipe-series", |t| {
+                if let TypeData::Pipe { series, size, diameter, inside, .. } = &mut t.data {
+                    *series = choice;
+                    match &near {
+                        Some(r) => {
+                            size.clone_from(&r.size);
+                            *diameter = r.de;
+                            *inside = None;
+                        }
+                        None => size.clear(),
+                    }
+                }
+            });
+            state.session.doc.break_merge();
+            return;
+        }
+        if let Some((s, r)) = &row_of {
+            let mut picked = size.clone();
+            row(ui, &t!("col-pipe-size"), |ui| {
+                egui::ComboBox::from_id_salt(("pipe-size", tid.0)).selected_text(picked.clone()).width(260.0).show_ui(
+                    ui,
+                    |ui| {
+                        for p in &s.pipes {
+                            ui.selectable_value(&mut picked, p.size.clone(), &p.size);
+                        }
+                    },
+                );
+            });
+            if picked != *size {
+                update(state, tid, "pipe-size", |t| {
+                    if let TypeData::Pipe { size, .. } = &mut t.data {
+                        *size = picked;
+                    }
+                });
+                state.session.doc.break_merge();
+            }
+            readonly_row(ui, &t!("col-diameter"), small(r.de));
+            readonly_row(ui, &t!("prop-pipe-wall"), small(r.e));
+            readonly_row(ui, &t!("col-inside-diameter"), small(r.di));
+            if !s.pressure.is_empty() {
+                readonly_row(ui, &t!("prop-pipe-pressure"), s.pressure.clone());
+            }
+            if !s.standard.is_empty() {
+                readonly_row(ui, &t!("prop-pipe-standard"), s.standard.clone());
+            }
+        }
+    });
+    if row_of.is_some() {
+        return;
+    }
+    section(ui, "type-dimensions", t!("section-dimensions"), |ui| {
+        size_row(ui, state, &t!("col-diameter"), tid, "pd", *diameter, |d, v| {
+            if let TypeData::Pipe { diameter, .. } = d {
+                *diameter = v.clamp(0.005, 2.0);
+            }
+        });
+        // The inside diameter, when known (else sizing estimates it from the outside one).
+        let mut v = inside.unwrap_or(*diameter * 0.88);
+        let r = row(ui, &t!("col-inside-diameter"), |ui| {
+            ui.add(crate::properties::size_drag(&mut v).range(0.001..=(*diameter).max(0.001)))
+        });
+        if r.changed() {
+            update(state, tid, "pi", |t| {
+                if let TypeData::Pipe { inside, diameter, .. } = &mut t.data {
+                    *inside = Some(v.clamp(0.001, *diameter));
+                }
+            });
+        }
+        finish(state, &r);
+    });
+}
+
 /// Component name and kind, the editor button and this type's parameter values.
 fn component_parameters(ui: &mut Ui, state: &mut AppState, ty: &ElementType) {
     let TypeData::Component { component, def } = &ty.data else { return };
@@ -204,6 +355,11 @@ fn component_parameters(ui: &mut Ui, state: &mut AppState, ty: &ElementType) {
             (ui.button(t!("action-edit-component")).clicked(), ui.button(t!("action-save-component")).clicked())
         });
         if edit {
+            // The dialog's edits are kept and it closes, so it does not stay
+            // in front of the environment.
+            crate::dialog::session::commit(state);
+            state.dialogs.type_editor = None;
+            state.dialogs.type_rename = None;
             crate::component_env::open(state, tid);
         }
         if save {
@@ -270,6 +426,19 @@ fn parameters(ui: &mut Ui, state: &mut AppState, ty: &ElementType) {
                 update(state, tid, "function", |t| {
                     if let TypeData::Wall { function, .. } = &mut t.data {
                         *function = f;
+                    }
+                });
+            }
+        }
+        // New walls of the type start structural (each wall keeps its own value).
+        if let TypeData::Wall { structural, .. } = ty.data {
+            let mut on = structural;
+            let r = row(ui, &t!("prop-structural"), |ui| crate::table::checkbox(ui, &mut on))
+                .on_hover_text(t!("type-structural-hint"));
+            if r.changed() {
+                update(state, tid, "structural", |t| {
+                    if let TypeData::Wall { structural, .. } = &mut t.data {
+                        *structural = on;
                     }
                 });
             }
@@ -381,6 +550,8 @@ fn parameters(ui: &mut Ui, state: &mut AppState, ty: &ElementType) {
 
     crate::level_mark_ui::type_rows(ui, state, tid, &ty.data);
     crate::dim_type_ui::type_sections(ui, state, ty);
+    crate::dim_type_ui::text_type_sections(ui, state, ty);
+    crate::tag_type_ui::type_sections(ui, state, ty);
 
     if let TypeData::Pad { cut_slope, fill_slope } = ty.data {
         section(ui, "type-slopes", t!("section-slopes"), |ui| {
@@ -561,10 +732,13 @@ fn identity(ui: &mut Ui, state: &mut AppState, tid: ElementTypeId, info: &TypeIn
     finish(state, &r);
 }
 
-/// Layers table: function, material and thickness, with reorder and removal.
+/// Layers table: function, material and thickness, with reorder and removal;
+/// a wall type's layers also their own vertical extent (see
+/// [`cc_core::layer_extent`]): a base offset, and a height or up to the top.
 fn layers_editor(ui: &mut Ui, state: &mut AppState, ty: &ElementType) {
     let tid = ty.id;
     let layers = ty.layers().to_vec();
+    let extents = matches!(ty.data, TypeData::Wall { .. });
     let set_layers = |state: &mut AppState, field: &str, layers: Vec<Layer>| {
         update(state, tid, field, |t| match &mut t.data {
             TypeData::Wall { layers: l, .. } | TypeData::Floor { layers: l } | TypeData::Roof { layers: l, .. } => {
@@ -577,8 +751,14 @@ fn layers_editor(ui: &mut Ui, state: &mut AppState, ty: &ElementType) {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
         ui.label(theme::muted(t!("type-layers")).size(12.0));
-        egui::Grid::new(("layers", tid.0)).num_columns(5).striped(true).spacing([8.0, 4.0]).show(ui, |ui| {
-            for h in ["", "col-function", "prop-material", "prop-thickness", ""] {
+        let columns = if extents { 7 } else { 5 };
+        egui::Grid::new(("layers", tid.0)).num_columns(columns).striped(true).spacing([8.0, 4.0]).show(ui, |ui| {
+            let headers: &[&str] = if extents {
+                &["", "col-function", "prop-material", "prop-thickness", "prop-base-offset", "prop-height", ""]
+            } else {
+                &["", "col-function", "prop-material", "prop-thickness", ""]
+            };
+            for h in headers {
                 ui.label(theme::muted(if h.is_empty() { String::new() } else { tr(h) }).size(11.5));
             }
             ui.end_row();
@@ -614,6 +794,9 @@ fn layers_editor(ui: &mut Ui, state: &mut AppState, ty: &ElementType) {
                     set_layers(state, &format!("lthk{i}"), l);
                 }
                 finish(state, &r);
+                if extents {
+                    extent_cells(ui, state, i, &layers, &set_layers);
+                }
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     let n = layers.len();
@@ -642,7 +825,7 @@ fn layers_editor(ui: &mut Ui, state: &mut AppState, ty: &ElementType) {
             if ui.button(t!("type-add-layer")).clicked() {
                 let mut l = layers.clone();
                 let material = state.project().materials.first().map(|m| m.name.clone()).unwrap_or_default();
-                l.push(Layer { material, thickness: 0.02, function: LayerFunction::Finish });
+                l.push(Layer { material, thickness: 0.02, function: LayerFunction::Finish, ..Default::default() });
                 set_layers(state, "ladd", l);
                 state.session.doc.break_merge();
             }
@@ -650,6 +833,59 @@ fn layers_editor(ui: &mut Ui, state: &mut AppState, ty: &ElementType) {
             ui.label(theme::muted(total));
         });
     });
+}
+
+/// A wall layer's own extent in the layers table: its base offset from the
+/// wall's bottom, and its height (a checkbox to give it one; without, up to
+/// the wall's top).
+fn extent_cells(
+    ui: &mut Ui,
+    state: &mut AppState,
+    i: usize,
+    layers: &[Layer],
+    set_layers: &dyn Fn(&mut AppState, &str, Vec<Layer>),
+) {
+    use cc_core::layer_extent::{MAX_HEIGHT, MAX_OFFSET, MIN_HEIGHT};
+    let Some(layer) = layers.get(i) else { return };
+    let with = |f: &dyn Fn(&mut Layer)| {
+        let mut l = layers.to_vec();
+        if let Some(x) = l.get_mut(i) {
+            f(x);
+        }
+        l
+    };
+    let mut offset = layer.base_offset;
+    let r = ui.add(crate::properties::length_drag(&mut offset).range(-MAX_OFFSET..=MAX_OFFSET));
+    if r.changed() {
+        set_layers(state, &format!("loff{i}"), with(&|x| x.base_offset = offset));
+    }
+    finish(state, &r);
+    let mut on = layer.height.is_some();
+    // Given a height, a layer starts at the project's storey height, as tall as a wall usually is.
+    let mut height = layer.height.unwrap_or_else(|| state.project().defaults().story);
+    let (toggled, dragged) = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let toggled = crate::table::checkbox(ui, &mut on).changed();
+            let dragged = if on {
+                Some(ui.add(crate::properties::length_drag(&mut height).range(MIN_HEIGHT..=MAX_HEIGHT)))
+            } else {
+                ui.label(theme::muted(t!("layer-to-top")));
+                None
+            };
+            (toggled, dragged)
+        })
+        .inner;
+    if toggled {
+        set_layers(state, "lheight", with(&|x| x.height = on.then_some(height)));
+        state.session.doc.break_merge();
+    }
+    if let Some(r) = dragged {
+        if r.changed() {
+            set_layers(state, &format!("lh{i}"), with(&|x| x.height = Some(height)));
+        }
+        finish(state, &r);
+    }
 }
 
 /// A pile cap type's piles: the layout (read only), spacing, edge distance,
@@ -843,10 +1079,11 @@ fn structure_parameters(ui: &mut Ui, state: &mut AppState, ty: &ElementType) {
                 }
             });
         }
-        TypeData::Pipe { diameter, .. } | TypeData::Conduit { diameter, .. } => {
+        TypeData::Pipe { .. } => pipe_rows(ui, state, ty),
+        TypeData::Conduit { diameter, .. } => {
             crate::table::section(ui, "type-dimensions", t!("section-dimensions"), |ui| {
                 size_row(ui, state, &t!("col-diameter"), tid, "pd", diameter, |d, v| {
-                    if let TypeData::Pipe { diameter, .. } | TypeData::Conduit { diameter, .. } = d {
+                    if let TypeData::Conduit { diameter, .. } = d {
                         *diameter = v.clamp(0.005, 2.0);
                     }
                 });
@@ -1019,7 +1256,7 @@ fn profile_size(project: &cc_core::Project, id: ProfileId) -> Option<String> {
         let v = v * 1000.0;
         format::number(v, if (v - v.round()).abs() < 0.05 { 0 } else { 1 })
     };
-    Some(format!("{} × {} mm", mm(hi.y - lo.y), mm(hi.x - lo.x)))
+    Some(format!("{} × {} {}", mm(hi.y - lo.y), mm(hi.x - lo.x), cc_views::format::unit_symbol("mm")))
 }
 
 /// The project's profiles grouped by material with a search box; returns

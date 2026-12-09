@@ -118,8 +118,24 @@ pub(crate) fn joined_offset(
     system: Option<SystemId>,
     wanted: f64,
 ) -> Option<f64> {
+    joined_offset_except(p, level, start, category, system, wanted, None)
+}
+
+/// [`joined_offset`] leaving out the run `skip` (a run just drawn to `start`),
+/// so a tool can tell whether a point lies on another run of the network and
+/// at what elevation, to join the two with a vertical run.
+pub fn joined_offset_except(
+    p: &Project,
+    level: cc_core::LevelId,
+    start: Point,
+    category: Category,
+    system: Option<SystemId>,
+    wanted: f64,
+    skip: Option<ElementId>,
+) -> Option<f64> {
     let start = point(start).ok()?;
     p.segments_at(level)
+        .filter(|(e, _)| Some(e.id) != skip)
         .filter(|(e, seg)| e.category() == category && (category != Category::Pipe || seg.system() == system))
         .filter_map(|(_, seg)| {
             let (q, z) = nearest_on(&seg, start, wanted);
@@ -666,13 +682,55 @@ impl Command for CircuitLoads {
 }
 
 /// The fittings where pipes and conduits meet, counted by category, kind,
-/// angle (elbows), diameters and system: the fittings takeoff.
+/// angle (elbows), diameters and system: the fittings takeoff. Pipe
+/// fittings whose runs are all of one pipe series are matched to its
+/// catalog: they add their `name`, the series `code`, `size` and `size2`,
+/// a `status` (`matched`, `composite`: a main fitting plus reducers, or
+/// `missing`: the series sells no such fitting), `missing` with the
+/// `reason` (and its `reason_code`: angle, size or sizes), and, for
+/// composites, the `pieces` (name, kind, size, size2).
 #[derive(Debug, Deserialize, Serialize, JsonSchema, Default)]
 #[serde(deny_unknown_fields)]
 pub struct MepFittings {
     /// Level id or name (default: every level).
     #[serde(default)]
     pub level: Option<Ref>,
+}
+
+/// The name, kind and sizes of a catalog row.
+fn catalog_piece(series: &cc_core::PipeSeries, row: &cc_core::CatalogFitting) -> Value {
+    let word = crate::i18n::tr(cc_geom::fitting_catalog::kind_key(row.kind));
+    json!({
+        "name": cc_geom::fitting_catalog::fitting_name(&word, row, series),
+        "kind": row.kind.code(),
+        "size": row.size,
+        "size2": row.size2,
+    })
+}
+
+/// What `mep_fittings` adds for a fitting matched to its series' catalog.
+pub(crate) fn catalog_json(p: &Project, f: &cc_geom::mep_net::Fitting, item: &mut serde_json::Map<String, Value>) {
+    use cc_geom::fitting_catalog::MatchStatus;
+    let Some(m) = &f.catalog else { return };
+    let Some(series) = p.pipe_series.get(&m.series) else { return };
+    item.insert("series".into(), json!(series.code));
+    item.insert("status".into(), json!(m.status.code()));
+    item.insert("missing".into(), json!(m.is_missing()));
+    if let MatchStatus::Missing(reason) = m.status {
+        item.insert("reason".into(), json!(crate::i18n::tr(reason.key())));
+        item.insert("reason_code".into(), json!(reason.code()));
+        return;
+    }
+    let pieces: Vec<Value> =
+        m.pieces.iter().filter_map(|x| series.fittings.get(x.row)).map(|r| catalog_piece(series, r)).collect();
+    if let Some(main) = pieces.first().and_then(|v| v.as_object()) {
+        for k in ["name", "size", "size2"] {
+            item.insert(k.into(), main.get(k).cloned().unwrap_or(Value::Null));
+        }
+    }
+    if m.status == MatchStatus::Composite {
+        item.insert("pieces".into(), json!(pieces));
+    }
 }
 
 impl Command for MepFittings {
@@ -687,17 +745,21 @@ impl Command for MepFittings {
             let mm: Vec<u64> = f.diameters().iter().map(|d| (d * 1000.0).round() as u64).collect();
             let system = f.system.and_then(|id| p.system(id)).map(|s| s.label().to_string());
             let kind = f.kind.key().trim_start_matches("fitting-").to_string();
-            let item = json!({
+            let mut item = json!({
                 "category": refs::category_name(f.category),
                 "kind": kind,
                 "angle": f.kind.nominal_angle(),
                 "diameters_mm": mm,
                 "system": system,
             });
+            if let Some(o) = item.as_object_mut() {
+                catalog_json(p, f, o);
+            }
             let entry = counts.entry(item.to_string()).or_insert((item, 0));
             entry.1 += 1;
         }
         let total: usize = counts.values().map(|c| c.1).sum();
+        let missing: usize = counts.values().filter(|c| c.0["missing"] == json!(true)).map(|c| c.1).sum();
         let items: Vec<Value> = counts
             .into_values()
             .map(|(mut item, n)| {
@@ -707,7 +769,7 @@ impl Command for MepFittings {
                 item
             })
             .collect();
-        Ok(json!({"fittings": items, "total": total}))
+        Ok(json!({"fittings": items, "total": total, "missing": missing}))
     }
 }
 
@@ -992,6 +1054,7 @@ impl Command for MepSizing {
                     "speed_m_s": x.speed,
                     "diameter_mm": (x.diameter * 1000.0).round(),
                     "required_mm": (x.required * 1000.0).round(),
+                    "size": x.size,
                     "ok": x.ok(),
                 })
             })
@@ -1017,9 +1080,34 @@ impl Command for MepSizing {
     }
 }
 
-/// Give each sized pipe the smallest pipe type of the project at least as
-/// wide as `mep_sizing` requires. Pipes already wide enough keep their type
-/// unless `downsize` is set.
+/// The smallest pipe type of no series at least `diameter` across (else the
+/// largest); any pipe type when the project has none of no series.
+fn free_pipe_type_for(p: &Project, diameter: f64) -> Option<cc_core::ElementTypeId> {
+    let mut types: Vec<(f64, cc_core::ElementTypeId)> = p
+        .types_of(Category::Pipe)
+        .filter(|t| matches!(t.data, cc_core::TypeData::Pipe { series: None, .. }))
+        .filter_map(|t| Some((t.diameter()?, t.id)))
+        .collect();
+    if types.is_empty() {
+        return pipe_type_for(p, diameter);
+    }
+    types.sort_by(|a, b| a.0.total_cmp(&b.0));
+    types.iter().find(|(d, _)| *d >= diameter - 1e-6).or(types.last()).map(|x| x.1)
+}
+
+/// What a sized pipe becomes: a type of the project, or the row of a series
+/// whose type the edit finds or makes.
+enum Target {
+    Type(cc_core::ElementTypeId),
+    Row(cc_core::PipeSeriesId, String),
+}
+
+/// Give each sized pipe the type `mep_sizing` requires. A pipe whose type is
+/// a size of a pipe series gets that series' type of the required size,
+/// made (named after the series and size) when the project lacks it; other
+/// pipes get the smallest pipe type of no series at least as wide. Pipes
+/// already wide enough keep their type unless `downsize` is set. Returns
+/// the pipes `changed` and the types `created`.
 #[derive(Debug, Deserialize, Serialize, JsonSchema, Default)]
 #[serde(deny_unknown_fields)]
 pub struct MepSizeApply {
@@ -1038,26 +1126,55 @@ impl Command for MepSizeApply {
             if x.ok() && !self.downsize {
                 continue;
             }
-            let Some(type_id) = pipe_type_for(p, x.required) else { continue };
+            let Some(run) = p.element(x.run) else { continue };
+            let series = p.element_type(run.type_id).and_then(|t| p.pipe_row(&t.data)).map(|(s, _)| s.id);
+            if let (Some(sid), Some(size)) = (series, &x.size) {
+                match super::pipes::type_of_row(p, sid, size) {
+                    Some(t) if t == run.type_id => {}
+                    Some(t) => changes.push((x.run, Target::Type(t))),
+                    None => changes.push((x.run, Target::Row(sid, size.clone()))),
+                }
+                continue;
+            }
+            let Some(type_id) = free_pipe_type_for(p, x.required) else { continue };
             let wide_enough =
                 p.element_type(type_id).and_then(|t| t.diameter()).is_some_and(|d| d >= x.required - 1e-6);
-            if wide_enough && p.element(x.run).is_some_and(|e| e.type_id != type_id) {
-                changes.push((x.run, type_id));
+            if wide_enough && run.type_id != type_id {
+                changes.push((x.run, Target::Type(type_id)));
             }
         }
         if changes.is_empty() {
-            return Ok(json!({"changed": []}));
+            return Ok(json!({"changed": [], "created": []}));
         }
         let ids: Vec<ElementId> = changes.iter().map(|c| c.0).collect();
-        edit(s, t!("tx-mep-size"), |e| {
-            for (id, type_id) in changes {
+        let created = edit(s, t!("tx-mep-size"), |e| {
+            let mut created = Vec::new();
+            for (id, target) in changes {
+                let type_id = match target {
+                    Target::Type(t) => t,
+                    Target::Row(sid, size) => {
+                        let p = e.project();
+                        let material =
+                            p.element(id).and_then(|el| p.element_type(el.type_id)).and_then(|t| match &t.data {
+                                cc_core::TypeData::Pipe { material, .. } => Some(material.clone()),
+                                _ => None,
+                            });
+                        let Some((t, found)) = super::pipes::series_type(e, sid, &size, material) else {
+                            continue;
+                        };
+                        if found == super::pipes::Found::Created {
+                            created.push(t.0);
+                        }
+                        t
+                    }
+                };
                 if let Some(el) = e.element_mut(id) {
                     el.type_id = type_id;
                 }
             }
-            Ok(())
+            Ok(created)
         })?;
-        Ok(json!({"changed": super::ids_json(&ids)}))
+        Ok(json!({"changed": super::ids_json(&ids), "created": created}))
     }
 }
 

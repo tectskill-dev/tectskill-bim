@@ -7,7 +7,23 @@ use std::path::Path;
 /// Current file format version. Bump when the schema changes incompatibly.
 /// 28: the ANSI and architectural sheet sizes, and the slope unit
 /// `RisePer12` (`6:12`), which older builds cannot read.
-pub const FORMAT_VERSION: u32 = 28;
+/// 31 (30 is taken by another change): wall elevation profiles
+/// (`Wall::profile`), which older builds would drop.
+/// 33: plugin data on elements and the project (`plugin_data`), which older
+/// builds would drop.
+/// 34: roof joins (`Roof::join_to`), which older builds would drop.
+/// 35: tag types of pipes, conduits and cable trays (`TagTarget::Pipe`,
+/// `Conduit`, `CableTray`) and fitting labels (`View::fitting_tags`,
+/// `fitting_placements`), which older builds cannot read or would drop.
+/// 36: interior elevations (`ElementKind::InteriorMarker`,
+/// `ViewKind::InteriorElevation`), which older builds cannot read.
+/// 37: interior elevations of walls (`interior::Face`, `FaceMode`); files
+/// of format 36 wrote a view's side alone and still read.
+/// 38: a column's `base_support` (fixed or pinned), which older builds would drop.
+/// 39: a bar tag's `marks`, `prefix` and `suffix`, which older builds would drop.
+/// 40: slanted walls (`Wall::cross_section`, `slant_angle`), which older builds would drop.
+/// 41: a group's `source` (the group it was placed as a copy of), which older builds would drop.
+pub const FORMAT_VERSION: u32 = 41;
 
 /// Largest project file read, bytes (pictures and textures are kept in it).
 pub const MAX_FILE_BYTES: u64 = 1 << 30;
@@ -77,7 +93,11 @@ pub fn from_ron_with_repairs_localized(
     // version 24 adds material textures and painted faces (older files have none);
     // version 25 adds custom fill patterns (older files have none); version 27 adds
     // structural profiles (older files: one per distinct column and beam section);
-    // version 28 adds the ANSI and architectural sheet sizes (older files have none).
+    // version 28 adds the ANSI and architectural sheet sizes (older files have none);
+    // version 29 adds tag types and per-view tag placements (older files: the
+    // default tag types, and their moved tags as placements);
+    // version 30 adds pipe series (older files: the template's pipe types, by name and
+    // diameter, become sizes of the template's series).
     let mut project = file.project;
     if file.format_version < 11 {
         project.ensure_phases(&|key| crate::project::template_default(key).to_string());
@@ -91,6 +111,9 @@ pub fn from_ron_with_repairs_localized(
     }
     project.ensure_uids();
     project.ensure_annotation_types();
+    if file.format_version < 30 {
+        project.link_old_template_pipes(translate);
+    }
     // After repair, so types whose profile was gone get one again, and after
     // the annotation types, which may add a column or beam type.
     project.convert_sections_to_profiles(&|k| {
@@ -294,6 +317,52 @@ mod tests {
         assert!(q.option_sets.is_empty() && q.elements.values().all(|e| e.design_option.is_none()));
     }
 
+    /// A roof's join is saved and read back; a format-32 file (before roof
+    /// joins) loads with its roofs unjoined.
+    #[test]
+    fn roof_joins_round_trip_and_format_32_files_load() {
+        let mut p = Project::from_template();
+        let level = p.levels[0].id;
+        let type_id = p.default_type(crate::Category::Roof).unwrap();
+        let square = vec![glam::DVec2::ZERO, glam::DVec2::X, glam::DVec2::ONE, glam::DVec2::Y];
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            let id = crate::ElementId(p.alloc_id());
+            let mut roof = crate::Roof::new(square.clone(), 3.0, 0.0, crate::RoofShape::Hip { slope: 0.5 });
+            roof.join_to = ids.first().copied();
+            p.elements.insert(
+                id,
+                crate::Element {
+                    id,
+                    level,
+                    type_id,
+                    mark: String::new(),
+                    comments: String::new(),
+                    kind: crate::ElementKind::Roof(roof),
+                    uid: Default::default(),
+                    phase_created: Default::default(),
+                    phase_demolished: None,
+                    design_option: None,
+                    paints: Vec::new(),
+                    plugin_data: Default::default(),
+                },
+            );
+            ids.push(id);
+        }
+        let text = to_ron(&p).unwrap();
+        let (back, repairs) = from_ron_with_repairs(&text).unwrap();
+        assert_eq!(repairs, 0);
+        assert_eq!(back.roof_join_target(ids[1]), Some(ids[0]));
+        // Older files have no `join_to`: their roofs are unjoined.
+        let unjoined: Vec<&str> = text.lines().filter(|l| !l.trim_start().starts_with("join_to:")).collect();
+        assert_eq!(unjoined.len() + 1, text.lines().count(), "one roof is joined");
+        let unjoined = unjoined.join("\n");
+        let old = unjoined.replace(&format!("format_version: {FORMAT_VERSION}"), "format_version: 32");
+        let (q, repairs) = from_ron_with_repairs(&old).unwrap();
+        assert_eq!(repairs, 0);
+        assert!(ids.iter().all(|id| q.roof_join_target(*id).is_none()));
+    }
+
     #[test]
     fn custom_fill_patterns_round_trip_and_format_24_files_load() {
         use crate::fill_pattern::{FillPattern, FillPatternKind, PatternLine};
@@ -346,6 +415,7 @@ mod tests {
             phase_demolished: None,
             design_option: None,
             paints: Vec::new(),
+            plugin_data: Default::default(),
         };
         p.elements.insert(id, e);
         let text = to_ron(&p).unwrap();
@@ -377,6 +447,38 @@ mod tests {
             t.data,
             crate::TypeData::Column { profile: None, .. } | crate::TypeData::Beam { profile: None, .. }
         )));
+    }
+
+    #[test]
+    fn format_29_template_pipes_are_linked_to_their_series() {
+        use crate::{ElementType, ElementTypeId, TypeData};
+        let mut p = Project::from_template();
+        // A format 29 project: no series, the template's old pipe type and a free one.
+        p.pipe_series.clear();
+        p.types.retain(|_, t| !matches!(t.data, TypeData::Pipe { .. }));
+        let mut add = |name: &str, diameter: f64| {
+            let id = ElementTypeId(p.alloc_id());
+            let data = TypeData::pipe(diameter, "PVC".into());
+            p.types.insert(
+                id,
+                ElementType { id, name: name.into(), data, info: Default::default(), uid: Default::default() },
+            );
+            id
+        };
+        let old = add("Tubo PVC soldável 25 mm", 0.025);
+        let free = add("Custom", 0.025);
+        let twin = add("Tubo PVC soldável 20 mm", 0.020);
+        let text = to_ron(&p).unwrap().replacen(&format!("format_version: {FORMAT_VERSION}"), "format_version: 29", 1);
+        let back = from_ron(&text).unwrap();
+        let (series, row) = back.pipe_row(&back.types[&old].data).expect("linked");
+        assert_eq!((series.code.as_str(), row.size.as_str()), ("BR-PVC-SOLD", "25 mm"));
+        assert!(matches!(back.types[&old].data, TypeData::Pipe { diameter, .. } if diameter == row.de));
+        assert!(matches!(back.types[&free].data, TypeData::Pipe { series: None, diameter, .. } if diameter == 0.025));
+        assert!(back.pipe_row(&back.types[&twin].data).is_some());
+        assert_eq!(back.pipe_series.len(), 1, "the series is copied once");
+        // A current file is not linked again.
+        let text = to_ron(&p).unwrap();
+        assert!(from_ron(&text).unwrap().pipe_series.is_empty());
     }
 
     #[test]

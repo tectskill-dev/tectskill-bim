@@ -71,6 +71,28 @@ fn level_row(ui: &mut Ui, state: &mut AppState, el: &Element) {
     }
 }
 
+/// The width or the height (`field`) of wall opening `id`, now `value`. The
+/// value is sent when the drag stops or the typed value is entered, not at
+/// every step of a drag: each new size takes (or makes) a type.
+fn wall_opening_size_row(ui: &mut Ui, state: &mut AppState, id: ElementId, field: &str, value: f64) {
+    let key = ui.make_persistent_id(("wall-opening-size", id.0, field));
+    let mut v = ui.data(|m| m.get_temp::<f64>(key)).unwrap_or(value);
+    let label = if field == "width" { t!("col-width") } else { t!("col-height") };
+    let r = row(ui, &label, |ui| ui.add(crate::properties::length_drag(&mut v).speed(0.01)));
+    if r.changed() {
+        ui.data_mut(|m| m.insert_temp(key, v));
+    }
+    if r.drag_stopped() || r.lost_focus() {
+        let pending = ui.data_mut(|m| m.remove_temp::<f64>(key));
+        if let Some(v) = pending.filter(|v| v.is_finite() && (v - value).abs() > 1e-9) {
+            let (width, height) = if field == "width" { (Some(v), None) } else { (None, Some(v)) };
+            let command =
+                cc_engine::commands::wall_opening::WallOpeningSet { ids: vec![id.0], width, height, sill: None };
+            actions::run_command(state, command);
+        }
+    }
+}
+
 /// The value of a dimension: typing a new one (Enter) moves what it measures.
 fn dimension_value_row(ui: &mut Ui, state: &mut AppState, id: ElementId, d: &cc_core::Dimension) {
     let current = match d.kind {
@@ -97,6 +119,26 @@ fn dimension_value_row(ui: &mut Ui, state: &mut AppState, id: ElementId, d: &cc_
     }
 }
 
+/// A dimension that can be locked (#447): *Locked* keeps its value when an
+/// element at one end moves (see `dimension_lock`).
+fn dimension_lock_row(ui: &mut Ui, state: &mut AppState, id: ElementId, d: &cc_core::Dimension) {
+    let plan = state.project().view(d.view).is_some_and(|v| v.is_plan());
+    if !(plan && d.can_lock()) && d.locked.is_none() {
+        return;
+    }
+    let mut on = d.locked.is_some();
+    let label = t!("prop-dim-locked");
+    let r = row(ui, &label, |ui| {
+        let r = crate::table::checkbox(ui, &mut on);
+        r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, &label));
+        r
+    })
+    .on_hover_text(t!("hint-dim-lock"));
+    if r.changed() {
+        crate::dim_edit::set_locked(state, id, on);
+    }
+}
+
 fn text_row(ui: &mut Ui, label: &str, value: String) -> (Response, String) {
     let mut text = value;
     let r = row(ui, label, |ui| {
@@ -114,6 +156,28 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
 
 /// The properties of the selection (or the active view), under a header drawn by the caller.
 pub fn body(ui: &mut Ui, state: &mut AppState) {
+    // A search over the rows' names, kept while the app runs.
+    let search_id = egui::Id::new("props-search");
+    let mut search: String = ui.data(|d| d.get_temp(search_id)).unwrap_or_default();
+    egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            // A search left behind would hide rows of the next selection: × clears it.
+            if !search.is_empty() && ui.small_button("×").on_hover_text(t!("props-search-clear")).clicked() {
+                search.clear();
+            }
+            let field = egui::TextEdit::singleline(&mut search).hint_text(t!("props-search"));
+            ui.add(field.desired_width(f32::INFINITY));
+        });
+    });
+    ui.data_mut(|d| d.insert_temp(search_id, search.clone()));
+    let ctx = ui.ctx().clone();
+    crate::table::set_filter(&ctx, Some(crate::palette::fold(&search)));
+    body_rows(ui, state);
+    crate::table::set_filter(&ctx, None);
+}
+
+/// The rows of [`body`], searched for what the field above them holds.
+fn body_rows(ui: &mut Ui, state: &mut AppState) {
     egui::ScrollArea::vertical().id_salt("props").auto_shrink([false, false]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         // An open sketch shows its selected curve.
@@ -134,6 +198,8 @@ pub fn body(ui: &mut Ui, state: &mut AppState) {
             view_props(ui, state, section);
             return;
         }
+        // A selected group (or the one being edited): its name first.
+        crate::group_ui::property_rows(ui, state);
         match state.selection.len() {
             0 => match state.active_view {
                 Some(v) => view_props(ui, state, v),
@@ -169,9 +235,6 @@ fn multi_props(ui: &mut Ui, state: &mut AppState, n: usize) {
                 icons::paint(ui.painter(), r, crate::ribbon::category_icon(*c), PALETTE.text_muted);
                 ui.label(format!("{}: {k}", actions::t_category(*c)));
             });
-        }
-        if ui.button(t!("action-delete")).clicked() {
-            state.delete_selection();
         }
     });
     if let Some(category) = single {
@@ -278,7 +341,7 @@ fn multi_edit(ui: &mut Ui, state: &mut AppState, category: Category) {
             actions::run_command(state, command);
         }
         // The level, for elements that stand on one (doors and windows follow their walls).
-        if !matches!(category, Category::Door | Category::Window | Category::Niche) {
+        if !matches!(category, Category::Door | Category::Window | Category::Niche | Category::WallOpening) {
             let level0 = elements[0].level;
             let same_level = elements.iter().all(|e| e.level == level0);
             let mut level = same_level.then_some(level0);
@@ -577,18 +640,22 @@ fn element_props(ui: &mut Ui, state: &mut AppState, id: ElementId) {
                         }
                     });
                 }
-                // Arc walls: the angle the arc turns (0 for a straight wall).
-                let mut sweep = (4.0 * w.bulge.atan()).to_degrees();
-                let drag = DragValue::new(&mut sweep).speed(1.0).range(-337.0..=337.0).suffix("°");
-                let r = row(ui, &t!("prop-arc-angle"), |ui| ui.add(drag));
-                if r.changed() {
-                    modify(state, id, "sweep", |el| {
-                        if let ElementKind::Wall(w) = &mut el.kind {
-                            w.bulge = if sweep.abs() < 0.01 { 0.0 } else { (sweep.to_radians() / 4.0).tan() };
-                        }
-                    });
+                // Arc walls: the angle the arc turns (0 for a straight wall;
+                // a spline wall is shaped by its points, not by an angle).
+                if w.spline.is_none() {
+                    let mut sweep = (4.0 * w.bulge.atan()).to_degrees();
+                    let drag = DragValue::new(&mut sweep).speed(1.0).range(-337.0..=337.0).suffix("°");
+                    let r = row(ui, &t!("prop-arc-angle"), |ui| ui.add(drag));
+                    if r.changed() {
+                        modify(state, id, "sweep", |el| {
+                            if let ElementKind::Wall(w) = &mut el.kind {
+                                w.bulge = if sweep.abs() < 0.01 { 0.0 } else { (sweep.to_radians() / 4.0).tan() };
+                            }
+                        });
+                    }
+                    finish(state, &r);
+                    wall_cross_section(ui, state, id, w);
                 }
-                finish(state, &r);
             });
             section(ui, "dimensions", t!("section-dimensions"), |ui| {
                 readonly_row(ui, &t!("prop-length"), format::length(state.project().wall_length(&el, w)));
@@ -601,6 +668,7 @@ fn element_props(ui: &mut Ui, state: &mut AppState, id: ElementId) {
                 readonly_row(ui, &t!("prop-thickness"), format::size(thickness, format::MetricSize::Length));
                 readonly_row(ui, &t!("prop-volume"), format::volume(state.session.geom().volume(id)));
             });
+            crate::wall_profile_ui::palette_rows(ui, state, &el, w);
             // A structural wall's reinforcement (and any sets another wall has).
             let layered = state.project().element_type(el.type_id).is_some_and(|t| !t.layers().is_empty());
             if layered && (w.structural || state.project().rebar_of(id).next().is_some()) {
@@ -608,7 +676,7 @@ fn element_props(ui: &mut Ui, state: &mut AppState, id: ElementId) {
             }
             crate::curtain_ui::palette_rows(ui, state, &el, w);
         }
-        ElementKind::Door(h) | ElementKind::Window(h) | ElementKind::Niche(h) => {
+        ElementKind::Door(h) | ElementKind::Window(h) | ElementKind::Niche(h) | ElementKind::WallOpening(h) => {
             section(ui, "constraints", t!("section-constraints"), |ui| {
                 readonly_row(ui, &t!("prop-level"), state.project().level_name(el.level).to_string());
                 let host = state.project().element(h.host).map(|w| w.id.to_string()).unwrap_or_default();
@@ -634,28 +702,37 @@ fn element_props(ui: &mut Ui, state: &mut AppState, id: ElementId) {
                     });
                 }
             });
-            section(ui, "orientation", t!("section-orientation"), |ui| {
-                for (label, field, value) in
-                    [(t!("prop-flip-facing"), "ff", h.flip_facing), (t!("prop-flip-hand"), "fh", h.flip_hand)]
-                {
-                    let mut v = value;
-                    if row(ui, &label, |ui| crate::table::checkbox(ui, &mut v)).changed() {
-                        crate::engine_edit::element(state, id, None, |x| {
-                            if let Some(h) = x.as_hosted_mut() {
-                                if field == "ff" {
-                                    h.flip_facing = v;
-                                } else {
-                                    h.flip_hand = v;
+            // A wall opening is a plain hole: it faces neither way and has no hand.
+            if category != Category::WallOpening {
+                section(ui, "orientation", t!("section-orientation"), |ui| {
+                    for (label, field, value) in
+                        [(t!("prop-flip-facing"), "ff", h.flip_facing), (t!("prop-flip-hand"), "fh", h.flip_hand)]
+                    {
+                        let mut v = value;
+                        if row(ui, &label, |ui| crate::table::checkbox(ui, &mut v)).changed() {
+                            crate::engine_edit::element(state, id, None, |x| {
+                                if let Some(h) = x.as_hosted_mut() {
+                                    if field == "ff" {
+                                        h.flip_facing = v;
+                                    } else {
+                                        h.flip_hand = v;
+                                    }
                                 }
-                            }
-                        });
+                            });
+                        }
                     }
-                }
-            });
+                });
+            }
             if let Some((w, hh)) = state.project().element_type(el.type_id).and_then(|t| t.opening_size()) {
                 section(ui, "dimensions", t!("section-dimensions"), |ui| {
-                    readonly_row(ui, &t!("col-width"), format::length(w));
-                    readonly_row(ui, &t!("col-height"), format::length(hh));
+                    // A wall opening's size is edited here: the engine gives it the type of its new size.
+                    if category == Category::WallOpening {
+                        wall_opening_size_row(ui, state, id, "width", w);
+                        wall_opening_size_row(ui, state, id, "height", hh);
+                    } else {
+                        readonly_row(ui, &t!("col-width"), format::length(w));
+                        readonly_row(ui, &t!("col-height"), format::length(hh));
+                    }
                 });
             }
         }
@@ -688,6 +765,26 @@ fn element_props(ui: &mut Ui, state: &mut AppState, id: ElementId) {
                             c.structural = on;
                         }
                     });
+                }
+                if c.structural {
+                    let mut support = c.base_support;
+                    row(ui, &t!("prop-base-support"), |ui| {
+                        egui::ComboBox::from_id_salt(("base-support", id.0)).selected_text(tr(support.key())).show_ui(
+                            ui,
+                            |ui| {
+                                for s in cc_core::BaseSupport::ALL {
+                                    ui.selectable_value(&mut support, s, tr(s.key()));
+                                }
+                            },
+                        );
+                    });
+                    if support != c.base_support {
+                        crate::engine_edit::element(state, id, None, |x| {
+                            if let ElementKind::Column(c) = &mut x.kind {
+                                c.base_support = support;
+                            }
+                        });
+                    }
                 }
             });
             section(ui, "dimensions", t!("section-dimensions"), |ui| {
@@ -825,8 +922,8 @@ fn element_props(ui: &mut Ui, state: &mut AppState, id: ElementId) {
                     readonly_row(ui, &t!("col-pile-count"), piles.to_string());
                 }
             });
-            // A foundation slab takes a mesh, like a floor; a strip its own bars.
-            if !matches!(f.shape, cc_core::FoundationShape::Pad { .. }) {
+            // A foundation slab takes a mesh, like a floor; a strip and a pile cap their own bars.
+            if !matches!(f.shape, cc_core::FoundationShape::Pad { .. }) || state.project().pile_cap(&el).is_some() {
                 reinforcement(ui, state, id);
             }
         }
@@ -1052,6 +1149,7 @@ fn element_props(ui: &mut Ui, state: &mut AppState, id: ElementId) {
         ElementKind::LevelMark(m) => crate::level_mark_ui::props(ui, state, id, m),
         // Placed and changed through bar_tag_create and element_set.
         ElementKind::BarTag(_) => {}
+        ElementKind::InteriorMarker(m) => crate::interior_ui::props(ui, state, id, m),
         ElementKind::CadImport(c) => crate::cad_ui::props(ui, state, id, c),
         ElementKind::DetailLine(l) => crate::detail_ui::props(ui, state, id, l),
         ElementKind::DetailComponent(c) => crate::detail_component_ui::props(ui, state, id, c),
@@ -1066,6 +1164,7 @@ fn element_props(ui: &mut Ui, state: &mut AppState, id: ElementId) {
                         d.offset = v;
                     }
                 });
+                dimension_lock_row(ui, state, id, d);
             });
         }
         ElementKind::Floor(f) => {
@@ -1131,10 +1230,11 @@ fn element_props(ui: &mut Ui, state: &mut AppState, id: ElementId) {
                     }
                 });
             });
-            section(ui, "construction", t!("section-construction"), |ui| roof_rows(ui, state, id, r));
-            if matches!(r.shape, RoofShape::Gable { .. } | RoofShape::Hip { .. }) {
-                section(ui, "roof-edges", t!("section-roof-edges"), |ui| roof_edge_rows(ui, state, id, r));
-            }
+            section(ui, "construction", t!("section-construction"), |ui| {
+                roof_rows(ui, state, id, r);
+                roof_join_rows(ui, state, id, r);
+            });
+            section(ui, "roof-edges", t!("section-roof-edges"), |ui| roof_edge_rows(ui, state, id, r));
             if !r.holes.is_empty() {
                 section(ui, "roof-openings", t!("prop-roof-openings"), |ui| {
                     opening_rows(ui, state, id, &r.holes, false)
@@ -1166,38 +1266,22 @@ fn element_props(ui: &mut Ui, state: &mut AppState, id: ElementId) {
             }
             finish(state, &r);
         }
+        // The type's mark, shared by every element of the type: edited in Type Properties.
+        if category.is_model() {
+            let type_mark = state.project().element_type(el.type_id).map(|t| t.info.type_mark.clone());
+            readonly_row(ui, &t!("info-type-mark"), type_mark.unwrap_or_default());
+        }
         let mut pinned = state.project().is_pinned(id);
         if row(ui, &t!("prop-pinned"), |ui| crate::table::checkbox(ui, &mut pinned)).changed() {
             crate::actions::run_command(state, cc_engine::commands::modify::ElementsPin { ids: vec![id.0], pinned });
         }
     });
+    // Its tag in the active view (moved, turned, retyped, hidden, reset there).
+    crate::tag_type_ui::element_section(ui, state, &el);
     crate::phases_dialog::element_rows(ui, state, &el);
     crate::design_options_ui::element_rows(ui, state, &el);
     section(ui, "ifc", t!("section-ifc"), |ui| {
         readonly_row(ui, &t!("prop-ifc-guid"), cc_ifc::guid::encode(el.uid.0));
-    });
-    let view = state.active_view;
-    let moved = view.and_then(|v| state.project().view(v)).is_some_and(|v| v.tag_offsets.contains_key(&id));
-    padded(ui, |ui| {
-        ui.horizontal(|ui| {
-            if ui.button(t!("action-delete")).clicked() {
-                state.delete_selection();
-            }
-            // The tag was moved in this view: put it back.
-            if moved
-                && let Some(view) = view
-                && ui.button(t!("action-reset-tag")).clicked()
-            {
-                let reset = cc_engine::commands::annotate::TagMove {
-                    view: cc_engine::Ref::Id(view.0),
-                    id: id.0,
-                    delta: None,
-                    offset: None,
-                    reset: true,
-                };
-                actions::run_command(state, reset);
-            }
-        });
     });
 }
 
@@ -1364,7 +1448,7 @@ pub fn length_drag(value: &mut f64) -> DragValue<'_> {
         .custom_formatter(move |v, _| format::length_number_with(&units, comma, v))
         .custom_parser(move |s| format::parse_length_with(&parse_units, s));
     // Feet and inches carry their own marks.
-    if unit.is_fractional() { drag } else { drag.suffix(format!(" {}", unit.symbol())) }
+    if unit.is_fractional() { drag } else { drag.suffix(format!(" {}", format::unit_symbol(unit.symbol()))) }
 }
 
 /// Drag value for a small size stored in meters (a layer, a section's side,
@@ -1431,7 +1515,7 @@ pub fn decimal_paper_drag(value: &mut f64) -> DragValue<'_> {
 fn paper_drag_with(value: &mut f64, show: fn(&cc_core::Units, bool, f64) -> String) -> DragValue<'_> {
     let (units, comma) = format::current();
     if units.system() == cc_core::MeasurementSystem::Metric {
-        return number_drag(value).suffix(" mm");
+        return number_drag(value).suffix(format!(" {}", format::unit_symbol("mm")));
     }
     let parse_units = units.clone();
     number_drag(value)
@@ -1688,7 +1772,11 @@ fn component_services(ui: &mut Ui, state: &mut AppState, el: &Element, c: &cc_co
             cc_core::MepData::Device { device, power, ports } => {
                 readonly_row(ui, &t!("prop-device"), tr(device.key()));
                 if class == SystemClass::Circuit {
-                    readonly_row(ui, &t!("col-power"), format!("{} VA", format::number(power, 0)));
+                    readonly_row(
+                        ui,
+                        &t!("col-power"),
+                        format!("{} {}", format::number(power, 0), format::unit_symbol("VA")),
+                    );
                 }
                 if device == cc_core::DeviceKind::DataOutlet {
                     readonly_row(ui, &t!("prop-ports"), ports.to_string());
@@ -1816,6 +1904,7 @@ fn pile_props(ui: &mut Ui, state: &mut AppState, el: &Element, p: &cc_core::pile
             readonly_row(ui, &t!("col-host"), name);
         }
     });
+    reinforcement(ui, state, id);
 }
 
 /// A building pad: its elevation, its slopes (its own or its type's), its
@@ -1947,6 +2036,22 @@ fn mass_props(ui: &mut Ui, state: &mut AppState, el: &Element, m: &cc_core::mass
         if let Some(g) = &geom {
             readonly_row(ui, &t!("col-floor-area"), format::area(g.floor_area()));
             readonly_row(ui, &t!("prop-volume"), format::volume(g.volume));
+        }
+        // What floor plans write on the mass (#563).
+        let mut label = m.plan_label;
+        row(ui, &t!("prop-mass-plan-label"), |ui| {
+            egui::ComboBox::from_id_salt(("mass-plan-label", id.0)).selected_text(tr(label.key())).show_ui(ui, |ui| {
+                for l in cc_core::mass::MassLabel::ALL {
+                    ui.selectable_value(&mut label, l, tr(l.key()));
+                }
+            });
+        });
+        if label != m.plan_label {
+            modify(state, id, "mass-plan-label", |e| {
+                if let ElementKind::Mass(m) = &mut e.kind {
+                    m.plan_label = label;
+                }
+            });
         }
     });
 }
@@ -2197,7 +2302,15 @@ fn property_rows(ui: &mut Ui, label: &str, value: &cc_core::properties::Property
             _ => format::number(*value, 3),
         },
     };
-    readonly_row(ui, label, text);
+    if text.starts_with("https://") && !text.contains(char::is_whitespace) {
+        let display = text.trim_start_matches("https://");
+        row(ui, label, |ui| {
+            ui.add_space(4.0);
+            ui.hyperlink_to(display, &text).on_hover_text(&text);
+        });
+    } else {
+        readonly_row(ui, label, text);
+    }
 }
 
 /// An imported value as text, in the project's units for measures.
@@ -2314,6 +2427,50 @@ fn rebar_layout_row(ui: &mut Ui, state: &mut AppState, id: ElementId, label: &st
         L::SlabRadial { count, .. } | L::SlabTrim { count, .. } => {
             readonly_row(ui, label, format!("{count} ×"));
         }
+        // A pile cap's top mesh, side loops and a pile's ties by their spacing, a spiral by its pitch...
+        L::CapTop { spacing, .. }
+        | L::CapSides { spacing, .. }
+        | L::PileTies { spacing, .. }
+        | L::PileSpiral { pitch: spacing, .. } => {
+            length_row(ui, state, label, id, "rebar-spacing", spacing, |e, v| {
+                if let ElementKind::Rebar(x) = &mut e.kind
+                    && let L::CapTop { spacing, .. }
+                    | L::CapSides { spacing, .. }
+                    | L::PileTies { spacing, .. }
+                    | L::PileSpiral { pitch: spacing, .. } = &mut x.layout
+                {
+                    *spacing = v.max(cc_core::wall_bars::MIN_SPACING);
+                }
+            });
+        }
+        // ...its bottom bars by the bars in a band, a pile's bars by their count around it.
+        L::CapBottom { count, .. } | L::PileLongitudinal { count, .. } if count > 0 => {
+            let most = match layout {
+                L::CapBottom { .. } => cc_core::pile_bars::MAX_BAND,
+                _ => cc_core::pile_bars::MAX_AROUND,
+            };
+            let mut n = count;
+            let r = row(ui, label, |ui| ui.add(DragValue::new(&mut n).range(1..=most).suffix(" ×")));
+            if r.changed() {
+                modify(state, id, "rebar-count", |e| {
+                    if let ElementKind::Rebar(x) = &mut e.kind
+                        && let L::CapBottom { count, .. } | L::PileLongitudinal { count, .. } = &mut x.layout
+                    {
+                        *count = n;
+                    }
+                });
+            }
+            finish(state, &r);
+        }
+        L::CapBottom { spacing, .. } | L::PileLongitudinal { spacing, .. } => {
+            length_row(ui, state, label, id, "rebar-spacing", spacing, |e, v| {
+                if let ElementKind::Rebar(x) = &mut e.kind
+                    && let L::CapBottom { spacing, .. } | L::PileLongitudinal { spacing, .. } = &mut x.layout
+                {
+                    *spacing = v.max(cc_core::wall_bars::MIN_SPACING);
+                }
+            });
+        }
         L::Longitudinal { count, .. } => {
             let mut n = count;
             let r = row(ui, label, |ui| ui.add(DragValue::new(&mut n).range(1..=200).suffix(" ×")));
@@ -2328,10 +2485,10 @@ fn rebar_layout_row(ui: &mut Ui, state: &mut AppState, id: ElementId, label: &st
             }
             finish(state, &r);
         }
-        L::Stirrups { spacing } | L::Ties { spacing } => {
+        L::Stirrups { spacing, .. } | L::Ties { spacing, .. } => {
             length_row(ui, state, label, id, "rebar-spacing", spacing, |e, v| {
                 if let ElementKind::Rebar(x) = &mut e.kind
-                    && let L::Stirrups { spacing } | L::Ties { spacing } = &mut x.layout
+                    && let L::Stirrups { spacing, .. } | L::Ties { spacing, .. } = &mut x.layout
                 {
                     *spacing = v.max(0.02);
                 }
@@ -2388,6 +2545,12 @@ fn rebar_role(layout: &cc_core::RebarLayout) -> String {
             format!("{} · {}", t!("bars-wall-horizontal"), tr(side.key()))
         }
         cc_core::RebarLayout::WallVertical { side, .. } => format!("{} · {}", t!("bars-wall-vertical"), tr(side.key())),
+        cc_core::RebarLayout::CapBottom { .. } => t!("bars-bottom"),
+        cc_core::RebarLayout::CapTop { .. } => t!("bars-top"),
+        cc_core::RebarLayout::CapSides { .. } => t!("bars-sides"),
+        cc_core::RebarLayout::PileLongitudinal { .. } => t!("bars-perimeter"),
+        cc_core::RebarLayout::PileSpiral { .. } => t!("bars-pile-spiral"),
+        cc_core::RebarLayout::PileTies { .. } => t!("bars-stirrups"),
     }
 }
 
@@ -2423,8 +2586,18 @@ fn reinforcement(ui: &mut Ui, state: &mut AppState, host: ElementId) {
                 &kind,
                 Some(ElementKind::Foundation(f)) if matches!(f.shape, cc_core::FoundationShape::Strip { .. })
             );
-            let slab = !strip && matches!(&kind, Some(ElementKind::Floor(_) | ElementKind::Foundation(_)));
-            if strip {
+            let cap = state.project().is_pile_cap(host);
+            let pile = matches!(&kind, Some(ElementKind::Pile(_)));
+            let slab = !strip && !cap && matches!(&kind, Some(ElementKind::Floor(_) | ElementKind::Foundation(_)));
+            if cap {
+                let command =
+                    cc_engine::commands::pile_rebar::PileCapRebarCreate { caps: vec![host.0], ..Default::default() };
+                crate::actions::run_command(state, command);
+            } else if pile {
+                let command =
+                    cc_engine::commands::pile_rebar::PileRebarCreate { piles: vec![host.0], ..Default::default() };
+                crate::actions::run_command(state, command);
+            } else if strip {
                 let command =
                     cc_engine::commands::strip_rebar::StripRebarCreate { strips: vec![host.0], ..Default::default() };
                 crate::actions::run_command(state, command);
@@ -2437,7 +2610,7 @@ fn reinforcement(ui: &mut Ui, state: &mut AppState, host: ElementId) {
                     cc_engine::commands::slab_rebar::SlabRebarCreate { slabs: vec![host.0], ..Default::default() };
                 crate::actions::run_command(state, command);
             } else {
-                let command = cc_engine::commands::rebar::RebarTypical { elements: vec![host.0], level: None };
+                let command = cc_engine::commands::rebar::RebarTypical { elements: vec![host.0], ..Default::default() };
                 crate::actions::run_command(state, command);
             }
         }
@@ -2467,13 +2640,222 @@ fn rebar_props(ui: &mut Ui, state: &mut AppState, el: &Element, r: &cc_core::Reb
             .map_or(String::new(), |h| if h.mark.is_empty() { tr(h.category().key()) } else { h.mark.clone() });
         readonly_row(ui, &t!("col-host"), host);
         rebar_layout_row(ui, state, id, &rebar_role(&r.layout), &r.layout);
+        if let cc_core::RebarLayout::Stirrups { hooks, .. }
+        | cc_core::RebarLayout::CapSides { hooks, .. }
+        | cc_core::RebarLayout::PileTies { hooks, .. } = r.layout
+        {
+            stirrup_hook_rows(ui, state, id, hooks);
+        }
+        pile_rebar_rows(ui, state, id, &r.layout);
         length_row(ui, state, &t!("prop-cover"), id, "rebar-cover", r.cover, |e, v| {
             if let ElementKind::Rebar(x) = &mut e.kind {
                 x.cover = v.max(0.0);
             }
         });
+        // A beam's bars along it may run into the supports its ends frame into.
+        let beam = matches!(state.project().element(r.host).map(|h| &h.kind), Some(ElementKind::Beam(_)));
+        if beam && cc_core::Anchorage::fits(&r.layout) {
+            let sides = matches!(r.layout, cc_core::RebarLayout::Sides { .. });
+            anchorage_rows(ui, state, id, r.anchorage, sides);
+        }
+        // A column's vertical bars cut in lifts may splice every other bar higher.
+        let column = matches!(state.project().element(r.host).map(|h| &h.kind), Some(ElementKind::Column(_)));
+        if column
+            && matches!(r.layout, cc_core::RebarLayout::Longitudinal { .. })
+            && let Some(splice) = r.splice
+        {
+            splice_stagger_rows(ui, state, id, splice);
+        }
     });
     rebar_dimensions(ui, state, id);
+}
+
+/// The values of a pile cap's or a pile's set besides its count or spacing:
+/// the mesh spacing, the diagonals and the bent ends of a cap's bottom bars,
+/// the bent ends of its top mesh, and the length reinforced below a pile's
+/// head with the bars' projection above it.
+fn pile_rebar_rows(ui: &mut Ui, state: &mut AppState, id: ElementId, layout: &cc_core::RebarLayout) {
+    use cc_core::RebarLayout as L;
+    if let L::CapBottom { spacing, diagonals, .. } = *layout {
+        length_row(ui, state, &t!("prop-rebar-mesh-spacing"), id, "rebar-spacing", spacing, |e, v| {
+            if let ElementKind::Rebar(x) = &mut e.kind
+                && let L::CapBottom { spacing, .. } = &mut x.layout
+            {
+                *spacing = v.max(cc_core::wall_bars::MIN_SPACING);
+            }
+        });
+        let mut on = diagonals;
+        if row(ui, &t!("prop-rebar-diagonals"), |ui| crate::table::checkbox(ui, &mut on)).changed() {
+            crate::engine_edit::element(state, id, None, |e| {
+                if let ElementKind::Rebar(x) = &mut e.kind
+                    && let L::CapBottom { diagonals, .. } = &mut x.layout
+                {
+                    *diagonals = on;
+                }
+            });
+        }
+    }
+    match *layout {
+        L::CapBottom { bend, .. } | L::CapTop { bend, .. } => {
+            length_row(ui, state, &t!("prop-rebar-bend"), id, "rebar-bend", bend, |e, v| {
+                if let ElementKind::Rebar(x) = &mut e.kind
+                    && let L::CapBottom { bend, .. } | L::CapTop { bend, .. } = &mut x.layout
+                {
+                    *bend = v.clamp(0.0, cc_core::pile_bars::MAX_BEND);
+                }
+            });
+        }
+        L::PileLongitudinal { length, .. } | L::PileSpiral { length, .. } | L::PileTies { length, .. } => {
+            length_row(ui, state, &t!("prop-rebar-length"), id, "rebar-length", length, |e, v| {
+                if let ElementKind::Rebar(x) = &mut e.kind
+                    && let L::PileLongitudinal { length, .. }
+                    | L::PileSpiral { length, .. }
+                    | L::PileTies { length, .. } = &mut x.layout
+                {
+                    *length = v.clamp(0.0, cc_core::pile_bars::MAX_LENGTH);
+                }
+            });
+        }
+        _ => {}
+    }
+    if let L::PileLongitudinal { projection, .. } = *layout {
+        length_row(ui, state, &t!("prop-rebar-projection"), id, "rebar-projection", projection, |e, v| {
+            if let ElementKind::Rebar(x) = &mut e.kind
+                && let L::PileLongitudinal { projection, .. } = &mut x.layout
+            {
+                *projection = v.clamp(0.0, cc_core::pile_bars::MAX_BEND);
+            }
+        });
+    }
+}
+
+/// Whether a beam's bars run into the columns and pile caps its ends frame
+/// into, and how top and bottom bars bend where a support is too shallow for
+/// the straight anchorage (side bars never bend).
+fn anchorage_rows(
+    ui: &mut Ui,
+    state: &mut AppState,
+    id: ElementId,
+    anchorage: Option<cc_core::Anchorage>,
+    sides: bool,
+) {
+    use cc_core::{AnchorHook, Anchorage};
+    let set = |state: &mut AppState, anchorage: Option<Anchorage>| {
+        crate::engine_edit::element(state, id, None, |e| {
+            if let ElementKind::Rebar(x) = &mut e.kind {
+                x.anchorage = anchorage;
+            }
+        });
+    };
+    let mut on = anchorage.is_some();
+    if row(ui, &t!("prop-rebar-anchor"), |ui| crate::table::checkbox(ui, &mut on)).changed() {
+        set(state, on.then(Anchorage::default));
+        return;
+    }
+    let Some(a) = anchorage.filter(|_| !sides) else { return };
+    let name = |h: AnchorHook| match h {
+        AnchorHook::None => t!("value-none"),
+        AnchorHook::Down => t!("anchor-hook-down"),
+        AnchorHook::Up => t!("anchor-hook-up"),
+        AnchorHook::Auto => t!("anchor-hook-auto"),
+    };
+    let mut hook = a.hook;
+    row(ui, &t!("prop-anchor-hook"), |ui| {
+        egui::ComboBox::from_id_salt(("anchor-hook", id.0)).selected_text(name(hook)).show_ui(ui, |ui| {
+            for choice in AnchorHook::ALL {
+                ui.selectable_value(&mut hook, choice, name(choice));
+            }
+        });
+    });
+    if hook != a.hook {
+        set(state, Some(Anchorage { hook, ..a }));
+    }
+}
+
+/// How much higher every other vertical bar of a column splices: none,
+/// half a lap or an offset, and the offset itself.
+fn splice_stagger_rows(ui: &mut Ui, state: &mut AppState, id: ElementId, splice: cc_core::Splice) {
+    use cc_core::Stagger;
+    let set = |state: &mut AppState, merge: Option<u64>, stagger: Stagger| {
+        crate::engine_edit::element(state, id, merge, |e| {
+            if let ElementKind::Rebar(x) = &mut e.kind
+                && let Some(s) = &mut x.splice
+            {
+                s.stagger = stagger;
+            }
+        });
+    };
+    let name = |s: Stagger| match s {
+        Stagger::None => t!("value-none"),
+        Stagger::HalfLap => t!("prop-stagger-half-lap"),
+        Stagger::Offset(_) => t!("prop-stagger-offset"),
+    };
+    // Picking an offset starts at half a lap, which always fits.
+    let offset = match splice.stagger {
+        Stagger::Offset(o) => o,
+        _ => splice.lap * 0.5,
+    };
+    let mut pick = splice.stagger;
+    row(ui, &t!("prop-splice-stagger"), |ui| {
+        egui::ComboBox::from_id_salt(("splice-stagger", id.0)).selected_text(name(pick)).show_ui(ui, |ui| {
+            for choice in [Stagger::None, Stagger::HalfLap, Stagger::Offset(offset)] {
+                let selected = std::mem::discriminant(&pick) == std::mem::discriminant(&choice);
+                if ui.selectable_label(selected, name(choice)).clicked() {
+                    pick = choice;
+                }
+            }
+        });
+    });
+    if std::mem::discriminant(&pick) != std::mem::discriminant(&splice.stagger) {
+        set(state, None, pick);
+        return;
+    }
+    let Stagger::Offset(mut o) = splice.stagger else { return };
+    let max = splice.max_stagger().max(0.001);
+    let r = row(ui, &t!("prop-stagger-offset"), |ui| ui.add(length_drag(&mut o).range(0.001..=max).speed(0.01)));
+    if r.changed() {
+        set(state, Some(key((id, "splice-stagger"))), Stagger::Offset(o));
+    }
+    finish(state, &r);
+}
+
+/// The hooks that close a set's stirrups: their angle (none, 90° or 135°)
+/// and, when there are hooks, their straight end in bar diameters.
+fn stirrup_hook_rows(ui: &mut Ui, state: &mut AppState, id: ElementId, hooks: Option<cc_core::StirrupHooks>) {
+    // A pick is one undo step; a dragged tail merges into one.
+    let set = |state: &mut AppState, merge: Option<u64>, hooks: Option<cc_core::StirrupHooks>| {
+        crate::engine_edit::element(state, id, merge, |e| {
+            if let ElementKind::Rebar(x) = &mut e.kind
+                && let cc_core::RebarLayout::Stirrups { hooks: h, .. }
+                | cc_core::RebarLayout::CapSides { hooks: h, .. }
+                | cc_core::RebarLayout::PileTies { hooks: h, .. } = &mut x.layout
+            {
+                *h = hooks;
+            }
+        });
+    };
+    let angle_text = |a: Option<f64>| a.map_or_else(|| t!("value-none"), |a| format!("{}°", format::trimmed(a, 0)));
+    let mut angle = hooks.map(|h| h.angle);
+    row(ui, &t!("prop-stirrup-hook"), |ui| {
+        egui::ComboBox::from_id_salt(("stirrup-hook", id.0)).selected_text(angle_text(angle)).show_ui(ui, |ui| {
+            for choice in [None, Some(90.0), Some(135.0)] {
+                ui.selectable_value(&mut angle, choice, angle_text(choice));
+            }
+        });
+    });
+    if angle != hooks.map(|h| h.angle) {
+        let base = hooks.unwrap_or_default();
+        set(state, None, angle.map(|angle| cc_core::StirrupHooks { angle, ..base }));
+    }
+    let Some(h) = hooks else { return };
+    let mut tail = h.tail;
+    let r = row(ui, &t!("prop-stirrup-tail"), |ui| {
+        ui.add(DragValue::new(&mut tail).range(0.0..=cc_core::StirrupHooks::MAX_TAIL).speed(0.1).suffix(" Ø"))
+    });
+    if r.changed() {
+        set(state, Some(key((id, "stirrup-tail"))), Some(cc_core::StirrupHooks { tail, ..h }));
+    }
+    finish(state, &r);
 }
 
 /// Count, lengths and weight of a set of bars.
@@ -2576,6 +2958,41 @@ fn roofing_rows(ui: &mut Ui, state: &mut AppState, el: &Element) {
             readonly_row(ui, &t!("col-framing-volume"), format::volume(g.volume()));
         }
     });
+}
+
+/// How a wall's body stands (see `cc_core::wall_slant`): its cross-section
+/// and, slanted, its angle from the vertical.
+fn wall_cross_section(ui: &mut Ui, state: &mut AppState, id: ElementId, w: &cc_core::Wall) {
+    use cc_core::wall_slant::{CrossSection, MAX_SLANT_DEG};
+    let mut shape = w.cross_section;
+    row(ui, &t!("prop-cross-section"), |ui| {
+        egui::ComboBox::from_id_salt(("cross-section", id.0)).selected_text(tr(shape.key())).show_ui(ui, |ui| {
+            for s in CrossSection::ALL {
+                ui.selectable_value(&mut shape, s, tr(s.key()));
+            }
+        });
+    });
+    if shape != w.cross_section {
+        crate::engine_edit::element(state, id, None, |el| {
+            if let ElementKind::Wall(w) = &mut el.kind {
+                w.cross_section = shape;
+            }
+        });
+    }
+    if w.cross_section == CrossSection::Slanted {
+        let mut angle = w.slant_angle;
+        let drag = DragValue::new(&mut angle).speed(0.5).range(-MAX_SLANT_DEG..=MAX_SLANT_DEG).suffix("°");
+        let hint = t!("hint-slant-angle");
+        let r = crate::table::row_tip(ui, &t!("prop-slant-angle"), Some(&hint), |ui| ui.add(drag));
+        if r.changed() {
+            modify(state, id, "slant", |el| {
+                if let ElementKind::Wall(w) = &mut el.kind {
+                    w.slant_angle = angle;
+                }
+            });
+        }
+        finish(state, &r);
+    }
 }
 
 /// Base and top constraints, location line and room bounding of a wall.
@@ -2824,16 +3241,25 @@ fn opening_rows(ui: &mut Ui, state: &mut AppState, id: ElementId, openings: &[Ve
     }
 }
 
-/// The slope of each outline edge of a gable or hip roof: the roof's own,
-/// a gable end, or a slope of its own.
+/// The slope and the overhang of each outline edge of a gable or hip roof:
+/// the roof's own slope, a gable end or a slope of its own; the roof's
+/// overhang or one of its own.
 fn roof_edge_rows(ui: &mut Ui, state: &mut AppState, id: ElementId, r: &cc_core::Roof) {
+    let n = r.footprint.len();
     let (slope, ridge) = match r.shape {
         RoofShape::Gable { slope, ridge_deg } => (slope, Some(glam::DVec2::from_angle(ridge_deg.to_radians()))),
         RoofShape::Hip { slope } => (slope, None),
-        _ => return,
+        // Flat and shed roofs have no slope per edge, only overhangs.
+        RoofShape::Flat | RoofShape::Shed { .. } => {
+            for i in 0..n {
+                let (a, b) = (r.footprint[i], r.footprint[(i + 1) % n]);
+                let label = t!("prop-roof-edge", "n" => i + 1, "length" => format::length(a.distance(b)));
+                roof_edge_overhang_row(ui, state, id, r, i, &label);
+            }
+            return;
+        }
     };
     let effective = cc_geom::roofs::edge_slopes(&r.footprint, slope, ridge, &r.edge_slopes);
-    let n = r.footprint.len();
     // 0: the roof's slope, 1: a gable end, 2: a slope of its own.
     let labels = [t!("roof-edge-default"), t!("roof-edge-gable"), t!("roof-edge-custom")];
     for i in 0..n {
@@ -2867,22 +3293,89 @@ fn roof_edge_rows(ui: &mut Ui, state: &mut AppState, id: ElementId, r: &cc_core:
                 1 => Some(0.0),
                 _ => Some(if slope > 0.0 { slope } else { 0.4 }),
             };
-            crate::actions::run_command(state, cc_engine::commands::create::RoofEdgeSet { id: id.0, edge: i, slope });
+            crate::actions::run_command(
+                state,
+                cc_engine::commands::create::RoofEdgeSet { id: id.0, edge: i, slope: Some(slope), overhang: None },
+            );
         } else if let Some(d) = drag {
             if d.changed() {
                 modify(state, id, &format!("edge-{i}"), |e| {
                     if let ElementKind::Roof(r) = &mut e.kind {
-                        if r.edge_slopes.len() <= i {
-                            r.edge_slopes.resize(i + 1, None);
-                        }
-                        if let Some(s) = r.edge_slopes.get_mut(i) {
-                            *s = Some(ratio.max(0.001));
-                        }
+                        r.set_edge_slope(i, Some(ratio.max(0.001)));
                     }
                 });
             }
             finish(state, &d);
         }
+        roof_edge_overhang_row(ui, state, id, r, i, &t!("prop-overhang"));
+    }
+}
+
+/// The roof a roof is joined to, with Unjoin, and why the join is not
+/// built when the roofs do not meet.
+fn roof_join_rows(ui: &mut Ui, state: &mut AppState, id: ElementId, r: &cc_core::Roof) {
+    let target = r.join_to.map(|to| {
+        let name = state.project().element(to).map(|e| {
+            let mark = if e.mark.trim().is_empty() { to.0.to_string() } else { e.mark.clone() };
+            format!("{} {}", tr(e.category().key()), mark)
+        });
+        (to, name.unwrap_or_else(|| to.0.to_string()))
+    });
+    let text = target.as_ref().map_or_else(|| "\u{2014}".to_string(), |(_, name)| name.clone());
+    readonly_row(ui, &t!("prop-roof-joined-to"), text);
+    let Some((to, _)) = target else { return };
+    let inactive = state
+        .session
+        .geom()
+        .roof_joins
+        .get(&id)
+        .and_then(|j| j.state)
+        .is_some_and(|s| s != cc_geom::roof_join::JoinState::Joined);
+    if inactive {
+        // The reason is a sentence: wrapped under the row, not clipped in a cell.
+        padded(ui, |ui| ui.label(RichText::new(t!("msg-roof-join-inactive", "to" => to.0)).color(PALETTE.warning)));
+    }
+    let unjoin = crate::table::button_row(ui, |ui| ui.button(t!("action-roof-unjoin")).clicked());
+    if unjoin {
+        crate::actions::run_command(state, cc_engine::commands::roof_join::RoofUnjoin { roof: id.0 });
+    }
+}
+
+/// The overhang of one roof edge: the roof's, or one of its own.
+fn roof_edge_overhang_row(ui: &mut Ui, state: &mut AppState, id: ElementId, r: &cc_core::Roof, i: usize, label: &str) {
+    let labels = [t!("roof-edge-overhang-default"), t!("roof-edge-overhang-custom")];
+    let current = usize::from(r.edge_overhang(i).is_some());
+    let mut choice = current;
+    let mut value = r.overhang_of(i);
+    let mut drag = None;
+    row(ui, label, |ui| {
+        egui::ComboBox::from_id_salt(("roof-edge-overhang", id.0, i)).selected_text(labels[current].clone()).show_ui(
+            ui,
+            |ui| {
+                for (k, l) in labels.iter().enumerate() {
+                    ui.selectable_value(&mut choice, k, l);
+                }
+            },
+        );
+        if current == 1 {
+            drag = Some(ui.add(length_drag(&mut value).speed(0.01)));
+        }
+    });
+    if choice != current {
+        let overhang = (choice == 1).then_some(r.overhang);
+        crate::actions::run_command(
+            state,
+            cc_engine::commands::create::RoofEdgeSet { id: id.0, edge: i, slope: None, overhang: Some(overhang) },
+        );
+    } else if let Some(d) = drag {
+        if d.changed() {
+            modify(state, id, &format!("edge-overhang-{i}"), |e| {
+                if let ElementKind::Roof(r) = &mut e.kind {
+                    r.set_edge_overhang(i, Some(value.max(0.0)));
+                }
+            });
+        }
+        finish(state, &d);
     }
 }
 
@@ -2925,15 +3418,7 @@ fn view_sections(ui: &mut Ui, state: &mut AppState, id: ViewId) {
             if crate::graphics_dialog::controlled(state, id, "scale") {
                 readonly_row(ui, &t!("prop-scale"), cc_core::scale::label(system, scale));
             } else {
-                row(ui, &t!("prop-scale"), |ui| {
-                    egui::ComboBox::from_id_salt(("scale", id.0))
-                        .selected_text(cc_core::scale::label(system, scale))
-                        .show_ui(ui, |ui| {
-                            for &s in cc_core::scale::choices(system) {
-                                ui.selectable_value(&mut scale, s, cc_core::scale::label(system, s));
-                            }
-                        });
-                });
+                row(ui, &t!("prop-scale"), |ui| crate::scale_picker::show(ui, ("view", id.0), system, &mut scale));
             }
             if scale != view.scale {
                 crate::engine_edit::view(state, id, None, |v| v.scale = scale);
@@ -2961,6 +3446,20 @@ fn view_sections(ui: &mut Ui, state: &mut AppState, id: ViewId) {
                     crate::engine_edit::view(state, id, None, |v| v.detail = detail);
                 }
             }
+            // Plans, elevations and sections can draw the reinforcement over the model.
+            if view.kind.takes_rebar() {
+                let mut on = view.rebar;
+                if row(ui, &t!("prop-show-rebar"), |ui| crate::table::checkbox(ui, &mut on)).changed() {
+                    crate::engine_edit::view(state, id, None, |v| v.rebar = on);
+                }
+            }
+            // Services plans can label their fittings.
+            if view.takes_fitting_tags() {
+                let mut on = view.fitting_tags;
+                if row(ui, &t!("prop-fitting-tags"), |ui| crate::table::checkbox(ui, &mut on)).changed() {
+                    crate::engine_edit::view(state, id, None, |v| v.fitting_tags = on);
+                }
+            }
             if model_view {
                 // And in a visual style.
                 let current = view.style();
@@ -2985,7 +3484,23 @@ fn view_sections(ui: &mut Ui, state: &mut AppState, id: ViewId) {
             }
             // The sun of plans, 3D views, elevations and sections.
             crate::sun_ui::view_rows(ui, state, id);
-            if let ViewKind::ThreeD { analytical, .. } = view.kind {
+            if let ViewKind::ThreeD { camera, analytical, .. } = view.kind {
+                // Perspective or orthographic (the viewport follows the view's).
+                let current = camera.projection;
+                let mut projection = current;
+                row(ui, &t!("prop-projection"), |ui| {
+                    egui::ComboBox::from_id_salt(("projection", id.0)).selected_text(tr(current.key())).show_ui(
+                        ui,
+                        |ui| {
+                            for p in cc_core::CameraProjection::ALL {
+                                ui.selectable_value(&mut projection, p, tr(p.key()));
+                            }
+                        },
+                    );
+                });
+                if projection != current {
+                    crate::view3d::set_projection(state, id, projection);
+                }
                 let mut on = analytical;
                 if row(ui, &t!("prop-analytical"), |ui| crate::table::checkbox(ui, &mut on)).changed() {
                     crate::engine_edit::view(state, id, None, |v| {
@@ -3120,7 +3635,10 @@ fn view_sections(ui: &mut Ui, state: &mut AppState, id: ViewId) {
         | ViewKind::Drafting { .. }
         | ViewKind::Elevation { .. }
         | ViewKind::Diagram { .. } => {}
+        ViewKind::InteriorElevation { .. } => crate::interior_ui::view_rows(ui, state, id),
     }
+    // The tag types of plans, the mark type of sections and elevations.
+    crate::tag_type_ui::view_rows(ui, state, id);
     crate::phases_dialog::view_section(ui, state, id);
     crate::design_options_ui::view_section(ui, state, id);
 
@@ -3179,7 +3697,7 @@ fn sheet_views(ui: &mut Ui, state: &mut AppState, sheet: ViewId, viewports: &[cc
             }
             for (vid, title) in candidates {
                 if ui.button(title).clicked() {
-                    actions::place_on_sheet(state, sheet, vid);
+                    actions::place_on_sheet(state, sheet, vid, false);
                     ui.close();
                 }
             }

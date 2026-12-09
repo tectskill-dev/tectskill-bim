@@ -164,7 +164,7 @@ impl BeamGeom {
     }
 
     /// Where the start (`at_end` false) or end face crosses the line `v`.
-    fn face_u(&self, at_end: bool, v: f64) -> f64 {
+    pub(crate) fn face_u(&self, at_end: bool, v: f64) -> f64 {
         let (left, right) = if at_end { self.end_ext } else { self.start_ext };
         let t = if self.half > 0.0 { (v + self.half) / (2.0 * self.half) } else { 0.5 };
         right + (left - right) * t
@@ -430,8 +430,10 @@ fn column_join(
                 }
             };
             // A beam that never leaves the column keeps its whole length.
-            (left.max(right) < length - 1e-3)
-                .then_some((c.element, EndJoin { ray_left: left.max(0.0), ray_right: right.max(0.0), host: None }))
+            (left.max(right) < length - 1e-3).then_some((
+                c.element,
+                EndJoin { ray_left: left.max(0.0), ray_right: right.max(0.0), ..Default::default() },
+            ))
         })
 }
 
@@ -465,6 +467,7 @@ pub(crate) fn resolve_beams(beams: &[BeamInput], columns: &[ColumnInput]) -> Vec
             join_end: b.join_end && f[1].is_none(),
             bulge: b.bulge,
             drawn: [b.start, b.end],
+            path: None,
         })
         .collect();
     beams
@@ -479,12 +482,13 @@ pub(crate) fn resolve_beams(beams: &[BeamInput], columns: &[ColumnInput]) -> Vec
             let (local, me): (&[WallLine], usize) = if near.len() == lines.len() {
                 (&lines, i)
             } else {
-                copied = near.iter().map(|&j| lines[j]).collect();
+                copied = near.iter().map(|&j| lines[j].clone()).collect();
                 (&copied, near.iter().position(|&j| j == i).unwrap_or(0))
             };
-            let resolve = |k: usize, at_start: bool| match framed[i][k] {
-                Some((column, join)) => (BeamEnd::Column(column), Some(join)),
-                None => match resolve_join(local, me, at_start) {
+            let resolve = |k: usize, at_start: bool| match &framed[i][k] {
+                Some((column, join)) => (BeamEnd::Column(*column), Some(join.clone())),
+                // A beam end cannot carry the tip of a junction of walls: those ends stay square.
+                None => match resolve_join(local, me, at_start).filter(|j| !j.junction) {
                     Some(join) => (BeamEnd::Beam, Some(join)),
                     None => (BeamEnd::Free, None),
                 },

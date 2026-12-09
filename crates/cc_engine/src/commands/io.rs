@@ -33,15 +33,79 @@ impl Command for IfcImport {
     fn run(self, s: &mut Session) -> Result<Value> {
         let (project, report) = guard(|| cc_ifc::import_file(&self.path, new_project()))??;
         s.replace(Document::new(project));
-        let imported: serde_json::Map<String, Value> =
-            report.imported.iter().map(|(c, n)| (refs::category_name(*c), json!(n))).collect();
-        Ok(json!({
-            "schema": report.schema,
-            "levels": report.levels,
-            "imported": imported,
-            "generic": report.generic,
-            "skipped": report.skipped,
-        }))
+        Ok(Value::Object(import_report(&report)))
+    }
+}
+
+/// What an IFC import brought in, as `ifc_import` returns it.
+fn import_report(report: &cc_ifc::ImportReport) -> serde_json::Map<String, Value> {
+    let imported: serde_json::Map<String, Value> =
+        report.imported.iter().map(|(c, n)| (refs::category_name(*c), json!(n))).collect();
+    let mut out = serde_json::Map::new();
+    out.insert("schema".into(), json!(report.schema));
+    out.insert("levels".into(), json!(report.levels));
+    out.insert("imported".into(), Value::Object(imported));
+    out.insert("generic".into(), json!(report.generic));
+    out.insert("skipped".into(), json!(report.skipped));
+    out
+}
+
+/// Import a Revit project file (.rvt), replacing the session's project. The
+/// file is converted to IFC4 by the `rvt` crate (rvt-rs, which reads Revit
+/// files without Revit) and imported as `ifc_import` imports an IFC file.
+/// The conversion runs in a separate process, stopped after `timeout`: a
+/// file that crashes or hangs the converter is an error and the open
+/// project is kept; so is a conversion stopped by the session's stop flag
+/// (`Session::set_stop_flag`, a `cancelled` error). Files saved by Revit 2023 to 2025 come across best; an
+/// element whose shape the converter cannot decode comes in as its bounding
+/// box, and parametric families, views and sheets do not come across.
+/// Returns what `ifc_import` returns, plus `revit_version` and `converted`:
+/// the building elements the converter wrote, those with a body, those that
+/// are their bounding box and its notes (in English). The result has no file
+/// yet; save it with `project_save` and a path. Only in builds with the
+/// `rvt` feature.
+#[cfg(feature = "rvt")]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RvtImport {
+    /// Path of the .rvt file.
+    pub path: PathBuf,
+    /// Seconds the conversion may take before it is stopped (default 600).
+    #[serde(default)]
+    pub timeout: Option<f64>,
+}
+
+#[cfg(feature = "rvt")]
+impl Command for RvtImport {
+    const NAME: &'static str = "rvt_import";
+    const KIND: CommandKind = CommandKind::File;
+    fn run(self, s: &mut Session) -> Result<Value> {
+        let timeout = match self.timeout {
+            None => cc_rvt::DEFAULT_TIMEOUT,
+            Some(t) => std::time::Duration::try_from_secs_f64(refs::positive(t, "timeout")?)
+                .map_err(|_| EngineError::invalid("timeout is too long"))?,
+        };
+        let len = std::fs::metadata(&self.path)?.len();
+        if len > cc_rvt::MAX_RVT_BYTES {
+            return Err(EngineError::io(t!("err-rvt-too-large", "mb" => cc_rvt::MAX_RVT_BYTES >> 20)));
+        }
+        let stop = || s.stop_requested();
+        let converted = cc_rvt::convert_in_child(&crate::rvt::converter()?, &self.path, timeout, &stop)?;
+        let (project, report) = guard(|| cc_ifc::import(&converted.ifc, new_project()))??;
+        s.replace(Document::new(project));
+        let summary = converted.summary;
+        let mut out = import_report(&report);
+        out.insert("revit_version".into(), json!(summary.revit_version));
+        out.insert(
+            "converted".into(),
+            json!({
+                "elements": summary.elements,
+                "with_geometry": summary.with_geometry,
+                "boxes": summary.boxes,
+                "notes": summary.notes,
+            }),
+        );
+        Ok(Value::Object(out))
     }
 }
 
@@ -56,9 +120,82 @@ pub struct IfcExport {
 impl Command for IfcExport {
     const NAME: &'static str = "ifc_export";
     const KIND: CommandKind = CommandKind::File;
+    const CHECKS_PATHS: bool = true;
     fn run(self, s: &mut Session) -> Result<Value> {
+        s.require_write("path", &self.path)?;
         guard(|| cc_ifc::export_to_file(s.project(), &self.path))??;
         Ok(json!({ "path": self.path }))
+    }
+}
+
+/// Export what a 3D view shows as a binary glTF 2.0 file (.glb), for
+/// visualization programs such as real-time renderers: one node per level,
+/// under it one node per element named `<type> [<id>]` (its id, unique id,
+/// category, type, mark and level in `extras`), one mesh primitive per
+/// material, materials named after the project's with their color, finish,
+/// transparency and texture, and texture coordinates on every face (in
+/// meters where the material has no texture). Exporting again gives the same
+/// names, so a program that reimports the file can keep the materials it
+/// replaced. The view's phase, design options, detail level and hidden
+/// elements apply; conceptual masses are left out. In meters, Y up. With
+/// `draco`, meshes are compressed with Draco (KHR_draco_mesh_compression).
+/// Returns the path, the elements, materials and textures written, the
+/// triangles and the file size in bytes.
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GltfExport {
+    /// Path of the .glb file to write.
+    pub path: PathBuf,
+    /// 3D view id or name (default: the first 3D view).
+    #[serde(default)]
+    pub view: Option<Ref>,
+    /// Compress the meshes with Draco (KHR_draco_mesh_compression): a much
+    /// smaller file, positions kept to 1/65536 of each element's size
+    /// (about 1.5 mm over 100 m); the program reading it must support the
+    /// extension.
+    #[serde(default)]
+    pub draco: bool,
+}
+
+impl Command for GltfExport {
+    const NAME: &'static str = "gltf_export";
+    const KIND: CommandKind = CommandKind::File;
+    const CHECKS_PATHS: bool = true;
+    fn run(self, s: &mut Session) -> Result<Value> {
+        s.require_write("path", &self.path)?;
+        let ext = self.path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+        if ext != "glb" {
+            return Err(EngineError::invalid(t!("err-gltf-export-format")));
+        }
+        let id = match &self.view {
+            Some(r) => refs::view(s.project(), r)?,
+            None => s
+                .project()
+                .views
+                .values()
+                .find(|v| v.kind.takes_render())
+                .map(|v| v.id)
+                .ok_or_else(|| EngineError::invalid(t!("err-gltf-export-view")))?,
+        };
+        if !s.project().view(id).is_some_and(|v| v.kind.takes_render()) {
+            return Err(EngineError::invalid(t!("err-gltf-export-view")));
+        }
+        s.view_geometry(id);
+        let project = s.project();
+        let geom = s.geom_for(id);
+        let view = project.view(id).ok_or_else(|| EngineError::not_found("view"))?;
+        let draco = self.draco;
+        let out = guard(|| crate::gltf_export::export(project, geom, view, draco))?.map_err(EngineError::invalid)?;
+        write(&self.path, &out.bytes)?;
+        Ok(json!({
+            "path": self.path,
+            "view": view.name,
+            "elements": out.elements,
+            "materials": out.materials,
+            "textures": out.textures,
+            "triangles": out.triangles,
+            "bytes": out.bytes.len(),
+        }))
     }
 }
 
@@ -81,18 +218,28 @@ pub struct SheetExport {
 /// without temporary hiding; each element on the layer of its category
 /// (detail lines, and regions with a boundary, on the layer of their line
 /// style); a view's detail components as blocks and inserts.
-fn view_dxf(s: &mut Session, id: cc_core::ViewId) -> Result<Vec<u8>> {
-    use cc_views::dxf::{DxfBlocks, DxfScale, default_layer, to_dxf_with};
-    let kind = s.project().view(id).map(|v| (matches!(v.kind, ViewKind::Sheet { .. }), v.scale));
-    let (drawing, scale, view_scale) = match kind {
-        Some((true, _)) => {
+///
+/// With `hidden_lines` (by default for elevations, sections and 3D views;
+/// never for sheets) the drawing is cleaned first
+/// ([`cc_views::linework::clean`]): lines hidden behind opaque surfaces
+/// removed, surface fills left out, lines joined into polylines. Returns
+/// the bytes and, for a view other than a sheet, whether it was cleaned
+/// (`false` also when cleaning passed its limits and the drawing was
+/// written as it is, then with the reason).
+fn view_dxf(s: &mut Session, id: cc_core::ViewId, hidden_lines: Option<bool>) -> Result<(Vec<u8>, Option<Cleaned>)> {
+    use cc_views::dxf::{DxfBlocks, DxfScale, default_layer, to_dxf_clean, to_dxf_with};
+    let kind = s.project().view(id).map(|v| (v.kind.clone(), v.scale));
+    let (drawing, scale, view_scale, clean) = match kind {
+        Some((ViewKind::Sheet { .. }, _)) => {
             let sheet = s.sheet(id).ok_or_else(|| EngineError::invalid("the sheet cannot be composed"))?;
-            (sheet.drawing.clone(), DxfScale::PAPER, None)
+            (sheet.drawing.clone(), DxfScale::PAPER, None, false)
         }
-        Some((false, scale)) => {
+        Some((kind, scale)) => {
             let drawing =
                 s.printed_drawing(id).ok_or_else(|| EngineError::invalid("the view has no drawing to export"))?;
-            ((*drawing).clone(), DxfScale::model(scale), Some(scale))
+            let projected =
+                matches!(kind, ViewKind::Elevation { .. } | ViewKind::Section { .. } | ViewKind::ThreeD { .. });
+            ((*drawing).clone(), DxfScale::model(scale), Some(scale), hidden_lines.unwrap_or(projected))
         }
         None => return Err(EngineError::not_found("view")),
     };
@@ -114,13 +261,39 @@ fn view_dxf(s: &mut Session, id: cc_core::ViewId) -> Result<Vec<u8>> {
         Some(e) => format!("{:?}", e.category()),
         None => default_layer(prim).to_string(),
     };
-    guard(|| to_dxf_with(&drawing, scale, &layer, &blocks))
+    let raw = || guard(|| to_dxf_with(&drawing, scale, &layer, &blocks));
+    if view_scale.is_none() {
+        return Ok((raw()?, None));
+    }
+    if !clean {
+        return Ok((raw()?, Some(Cleaned { done: false, warning: None })));
+    }
+    let view_owned = |e: cc_core::ElementId| project.element(e).is_some_and(|e| e.owner_view().is_some());
+    let options = cc_views::linework::Options { layer: &layer, view_owned: &view_owned, skip: &blocks.skip };
+    match guard(|| cc_views::linework::clean(&drawing, &options))? {
+        Ok(linework) => {
+            let bytes = guard(|| to_dxf_clean(&linework, scale, &layer, &blocks))?;
+            Ok((bytes, Some(Cleaned { done: true, warning: None })))
+        }
+        Err(_) => Ok((raw()?, Some(Cleaned { done: false, warning: Some(TOO_LARGE_TO_CLEAN) }))),
+    }
 }
+
+/// Whether a view's DXF was cleaned of hidden lines, and why not when it was asked.
+struct Cleaned {
+    done: bool,
+    warning: Option<&'static str>,
+}
+
+/// The warning of a view too large to clean of its hidden lines.
+const TOO_LARGE_TO_CLEAN: &str = "the view is too large to remove its hidden lines: it was written as drawn";
 
 impl Command for SheetExport {
     const NAME: &'static str = "sheet_export";
     const KIND: CommandKind = CommandKind::File;
+    const CHECKS_PATHS: bool = true;
     fn run(self, s: &mut Session) -> Result<Value> {
+        s.require_write("path", &self.path)?;
         let id = refs::view(s.project(), &self.sheet)?;
         if !matches!(s.project().view(id).map(|v| &v.kind), Some(ViewKind::Sheet { .. })) {
             return Err(EngineError::invalid("not a sheet"));
@@ -128,7 +301,7 @@ impl Command for SheetExport {
         let ext = self.path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
         let format = self.format.map(|f| f.to_ascii_lowercase()).unwrap_or(ext);
         if format == "dxf" {
-            write(&self.path, &view_dxf(s, id)?)?;
+            write(&self.path, &view_dxf(s, id, None)?.0)?;
             return Ok(json!({ "path": self.path, "format": format }));
         }
         let sheet = s.sheet(id).ok_or_else(|| EngineError::invalid("the sheet cannot be composed"))?;
@@ -152,6 +325,8 @@ impl Command for SheetExport {
 /// (detail lines, and regions with a boundary, on the layer named after
 /// their line style; region fills as `SOLID` triangles, their patterns as
 /// lines), colors as the nearest color index and line patterns as line types.
+/// Elevations, sections and 3D views are written as their visible linework
+/// by default (see `hidden_lines`); the result then says `hidden_lines`.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ViewExport {
@@ -165,6 +340,15 @@ pub struct ViewExport {
     /// Resolution of a PNG, in dots per inch (default 150).
     #[serde(default)]
     pub dpi: Option<f64>,
+    /// For DXF: remove the lines hidden behind opaque surfaces, leave out
+    /// the surface fills and join the lines into polylines (default on for
+    /// elevations, sections and 3D views, off for other views; sheets are
+    /// always written as drawn). `false` writes the drawing's primitives as
+    /// displayed. A view too large to clean is written as drawn, with
+    /// `"hidden_lines": false` and a `warning` in the result. Other formats
+    /// ignore it.
+    #[serde(default)]
+    pub hidden_lines: Option<bool>,
 }
 
 /// Margin around a view's drawing on its page, millimeters.
@@ -173,6 +357,10 @@ const VIEW_MARGIN: f64 = 5.0;
 impl ViewExport {
     /// The view drawn on paper (millimeters) and the paper size.
     pub fn page(s: &mut Session, view: Ref) -> Result<(cc_views::Drawing2D, glam::DVec2)> {
+        Self::page_for(s, view, false)
+    }
+
+    fn page_for(s: &mut Session, view: Ref, pdf: bool) -> Result<(cc_views::Drawing2D, glam::DVec2)> {
         let id = refs::view(s.project(), &view)?;
         let kind = s.project().view(id).map(|v| (v.kind.clone(), v.scale));
         match kind {
@@ -183,7 +371,8 @@ impl ViewExport {
             Some((_, scale)) => {
                 let drawing =
                     s.printed_drawing(id).ok_or_else(|| EngineError::invalid("the view has no drawing to export"))?;
-                Ok(cc_views::export::view_on_paper(&drawing, scale, VIEW_MARGIN))
+                let layout = if pdf { cc_views::export::view_on_pdf_paper } else { cc_views::export::view_on_paper };
+                Ok(layout(&drawing, scale, VIEW_MARGIN))
             }
             None => Err(EngineError::not_found("view")),
         }
@@ -193,16 +382,26 @@ impl ViewExport {
 impl Command for ViewExport {
     const NAME: &'static str = "view_export";
     const KIND: CommandKind = CommandKind::File;
+    const CHECKS_PATHS: bool = true;
     fn run(self, s: &mut Session) -> Result<Value> {
+        s.require_write("path", &self.path)?;
         let ext = self.path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
         let format = self.format.map(|f| f.to_ascii_lowercase()).unwrap_or(ext);
         let dpi = refs::finite(self.dpi.unwrap_or(150.0), "dpi")?;
         if format == "dxf" {
             let id = refs::view(s.project(), &self.view)?;
-            write(&self.path, &view_dxf(s, id)?)?;
-            return Ok(json!({ "path": self.path, "format": format }));
+            let (bytes, cleaned) = view_dxf(s, id, self.hidden_lines)?;
+            write(&self.path, &bytes)?;
+            let mut out = json!({ "path": self.path, "format": format });
+            if let Some(cleaned) = cleaned {
+                out["hidden_lines"] = json!(cleaned.done);
+                if let Some(warning) = cleaned.warning {
+                    out["warning"] = json!(warning);
+                }
+            }
+            return Ok(out);
         }
-        let (drawing, paper) = Self::page(s, self.view)?;
+        let (drawing, paper) = Self::page_for(s, self.view, format == "pdf")?;
         let mut out = json!({ "path": self.path, "format": format, "paper_mm": [paper.x, paper.y] });
         let bytes = match format.as_str() {
             "png" => {
@@ -236,7 +435,9 @@ pub struct ScheduleExportCsv {
 impl Command for ScheduleExportCsv {
     const NAME: &'static str = "schedule_export_csv";
     const KIND: CommandKind = CommandKind::File;
+    const CHECKS_PATHS: bool = true;
     fn run(self, s: &mut Session) -> Result<Value> {
+        s.require_write("path", &self.path)?;
         let id = refs::view(s.project(), &self.view)?;
         let table = s.schedule(id).ok_or_else(|| EngineError::invalid("not a schedule view"))?;
         let cell = |c: &cc_views::Cell| match c {
@@ -263,7 +464,7 @@ impl Command for ComponentLoad {
     const KIND: CommandKind = CommandKind::Edit;
     const READS_FILES: bool = true;
     fn run(self, s: &mut Session) -> Result<Value> {
-        s.require_files("path")?;
+        s.require_read("path", &self.path)?;
         let file = guard(|| cc_core::component_file::load(&self.path))??;
         let ids = edit(s, t!("tx-load-component"), |e| {
             let wanted = file.types.len() + file.nested.len();
@@ -360,7 +561,7 @@ impl Command for SkpImport {
     const KIND: CommandKind = CommandKind::Edit;
     const READS_FILES: bool = true;
     fn run(self, s: &mut Session) -> Result<Value> {
-        s.require_files("path")?;
+        s.require_read("path", &self.path)?;
         let level = refs::level_or_first(s.project(), self.level.as_ref())?;
         let origin = refs::point(self.position.unwrap_or([0.0, 0.0]))?;
         let turn = refs::finite(self.rotation.unwrap_or(0.0), "rotation")?;
@@ -458,7 +659,7 @@ impl Command for ObjImport {
     const KIND: CommandKind = CommandKind::Edit;
     const READS_FILES: bool = true;
     fn run(self, s: &mut Session) -> Result<Value> {
-        s.require_files("path")?;
+        s.require_read("path", &self.path)?;
         let level = refs::level_or_first(s.project(), self.level.as_ref())?;
         let origin = refs::point(self.position.unwrap_or([0.0, 0.0]))?;
         let turn = refs::finite(self.rotation.unwrap_or(0.0), "rotation")?;
@@ -488,8 +689,9 @@ impl Command for ObjImport {
 /// extent. glTF is in meters with Y up. Materials take their base color
 /// times its texture's average, the texture itself (repeating as the
 /// texture coordinates say) and, when blended, their opacity; missing
-/// materials are added by name. Lines and points are ignored, and
-/// compressed meshes (Draco, meshopt) are refused.
+/// materials are added by name. Lines and points are ignored;
+/// meshes compressed with Draco (KHR_draco_mesh_compression) are decoded,
+/// those compressed with meshopt refused.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct GltfImport {
@@ -514,7 +716,7 @@ impl Command for GltfImport {
     const KIND: CommandKind = CommandKind::Edit;
     const READS_FILES: bool = true;
     fn run(self, s: &mut Session) -> Result<Value> {
-        s.require_files("path")?;
+        s.require_read("path", &self.path)?;
         use crate::gltf::GltfError;
         let level = refs::level_or_first(s.project(), self.level.as_ref())?;
         let origin = refs::point(self.position.unwrap_or([0.0, 0.0]))?;
@@ -588,7 +790,7 @@ impl Command for SkpComponentLoad {
     const KIND: CommandKind = CommandKind::Edit;
     const READS_FILES: bool = true;
     fn run(self, s: &mut Session) -> Result<Value> {
-        s.require_files("path")?;
+        s.require_read("path", &self.path)?;
         let model = read_skp(&self.path)?;
         let name = file_stem(&self.path);
         let conv = guard(|| crate::skp::convert_single(&model, &name))?.map_err(too_large)?;
@@ -603,6 +805,149 @@ impl Command for SkpComponentLoad {
         })?;
         Ok(json!({ "component": component, "types": types }))
     }
+}
+
+/// Load a glTF 2.0 model (.glb or .gltf, including Draco-compressed meshes)
+/// as one reusable component type, ready to place like any component: its
+/// faces become fixed mesh pieces (one per material) with the file's origin
+/// as the insertion point. Optional `kind`, `ifc_class` and `properties`
+/// tag the component for BIM classification, Properties and IFC4 export.
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GltfComponentLoad {
+    /// Path of the .glb or .gltf file.
+    pub path: PathBuf,
+    /// Component type name (default: the file stem).
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Component kind: `furniture`, `casework`, `plumbing`, `lighting`, `electrical`, or `generic` (default).
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// Optional IFC entity class (e.g. `IFCFURNITURE`, `IFCLIGHTFIXTURE`, `IFCSANITARYTERMINAL`).
+    #[serde(default)]
+    pub ifc_class: Option<String>,
+    /// Optional property sets (`{ "<PsetName>": { "<PropName>": <value> } }`) attached to the component type.
+    #[serde(default)]
+    pub properties: Option<std::collections::BTreeMap<String, std::collections::BTreeMap<String, Value>>>,
+}
+
+impl Command for GltfComponentLoad {
+    const NAME: &'static str = "gltf_component_load";
+    const KIND: CommandKind = CommandKind::Edit;
+    const READS_FILES: bool = true;
+    fn run(self, s: &mut Session) -> Result<Value> {
+        s.require_read("path", &self.path)?;
+        use crate::gltf::GltfError;
+        if std::fs::metadata(&self.path)?.len() > crate::gltf::MAX_BYTES {
+            return Err(EngineError::rejected(t!("err-gltf-too-large")));
+        }
+        let bytes = std::fs::read(&self.path)?;
+        let stem = file_stem(&self.path);
+        let name = self.name.as_deref().map(str::trim).filter(|n| !n.is_empty()).unwrap_or(&stem).to_string();
+        let kind = parse_component_kind(self.kind.as_deref())?;
+        let ifc = build_component_ifc(kind, self.ifc_class.as_deref(), self.properties.as_ref())?;
+        let dir = self.path.parent();
+        let mut conv = guard(|| crate::gltf::convert(&bytes, dir, &name, true))?.map_err(|e| {
+            EngineError::rejected(match e {
+                GltfError::Invalid => t!("err-gltf-invalid"),
+                GltfError::Unsupported(ext) => t!("err-gltf-compressed", "ext" => ext),
+                GltfError::MissingBuffer(uri) => t!("err-gltf-buffer", "uri" => uri),
+                GltfError::TooLarge => t!("err-gltf-too-large"),
+            })
+        })?;
+        if conv.types.is_empty() {
+            return Err(EngineError::rejected(t!("err-gltf-empty")));
+        }
+        for ty in &mut conv.types {
+            ty.def.kind = kind;
+            if let Some(ref ifc_class) = ifc {
+                ty.def.ifc = Some(ifc_class.clone());
+            }
+        }
+        let faces = conv.faces;
+        let (types, component, materials) = edit(s, t!("tx-load-component"), |e| {
+            let (types, materials) = add_skp_types(e, conv);
+            let component =
+                types.first().and_then(|id| e.project().element_type(*id)).map(|t| t.name.clone()).unwrap_or_default();
+            Ok((types.iter().map(|t| t.0).collect::<Vec<_>>(), component, materials))
+        })?;
+        Ok(json!({ "component": component, "types": types, "materials": materials, "faces": faces }))
+    }
+}
+
+fn parse_component_kind(raw: Option<&str>) -> Result<cc_core::ComponentKind> {
+    use cc_core::ComponentKind;
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(ComponentKind::Generic);
+    };
+    match s.to_ascii_lowercase().as_str() {
+        "furniture" => Ok(ComponentKind::Furniture),
+        "casework" => Ok(ComponentKind::Casework),
+        "plumbing" => Ok(ComponentKind::Plumbing),
+        "lighting" => Ok(ComponentKind::Lighting),
+        "electrical" => Ok(ComponentKind::Electrical),
+        "generic" => Ok(ComponentKind::Generic),
+        other => Err(EngineError::invalid(format!(
+            "unknown component kind \"{other}\" (expected: furniture, casework, plumbing, lighting, electrical, generic)"
+        ))),
+    }
+}
+
+fn build_component_ifc(
+    kind: cc_core::ComponentKind,
+    ifc_class: Option<&str>,
+    properties: Option<&std::collections::BTreeMap<String, std::collections::BTreeMap<String, Value>>>,
+) -> Result<Option<cc_core::component::IfcClass>> {
+    use cc_core::properties::{Atom, IfcValue, Property, PropertySet, PropertyValue};
+    let entity = ifc_class.map(str::trim).filter(|s| !s.is_empty()).map(str::to_ascii_uppercase);
+    let has_props = properties.is_some_and(|p| !p.is_empty());
+    if entity.is_none() && !has_props {
+        return Ok(None);
+    }
+    let entity = entity.unwrap_or_else(|| {
+        match kind {
+            cc_core::ComponentKind::Furniture | cc_core::ComponentKind::Casework => "IFCFURNITURE",
+            cc_core::ComponentKind::Lighting => "IFCLIGHTFIXTURE",
+            cc_core::ComponentKind::Plumbing => "IFCSANITARYTERMINAL",
+            cc_core::ComponentKind::Electrical => "IFCELECTRICAPPLIANCE",
+            _ => "IFCBUILDINGELEMENTPROXY",
+        }
+        .to_string()
+    });
+    let mut sets = Vec::new();
+    if let Some(map) = properties {
+        for (set_name, props) in map {
+            let mut items = Vec::with_capacity(props.len());
+            for (k, v) in props {
+                let val = match v {
+                    Value::String(s) => Some(IfcValue { measure: "IFCTEXT".into(), value: Atom::Text(s.clone()) }),
+                    Value::Bool(b) => Some(IfcValue { measure: "IFCBOOLEAN".into(), value: Atom::Bool(*b) }),
+                    Value::Number(n) => {
+                        if let Some(i) = n.as_i64() {
+                            Some(IfcValue { measure: "IFCINTEGER".into(), value: Atom::Integer(i) })
+                        } else {
+                            n.as_f64()
+                                .filter(|f| f.is_finite())
+                                .map(|f| IfcValue { measure: "IFCREAL".into(), value: Atom::Real(f) })
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(val) = val {
+                    items.push(Property { name: k.clone(), value: PropertyValue::Single(Some(val)) });
+                }
+            }
+            if !items.is_empty() {
+                sets.push(PropertySet { name: set_name.clone(), quantities: false, properties: items });
+            }
+        }
+    }
+    Ok(Some(cc_core::component::IfcClass {
+        entity,
+        predefined: String::new(),
+        object_type: String::new(),
+        properties: sets,
+    }))
 }
 
 /// List the component library: the component files (.ccomp) in `folders`
@@ -664,7 +1009,9 @@ pub struct ComponentSave {
 impl Command for ComponentSave {
     const NAME: &'static str = "component_save";
     const KIND: CommandKind = CommandKind::File;
+    const CHECKS_PATHS: bool = true;
     fn run(self, s: &mut Session) -> Result<Value> {
+        s.require_write("path", &self.path)?;
         let file = cc_core::component_file::extract(s.project(), &self.component)?;
         guard(|| cc_core::component_file::save(&file, &self.path))??;
         Ok(json!({ "path": self.path, "types": file.types.len() }))

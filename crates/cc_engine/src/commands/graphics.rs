@@ -99,6 +99,34 @@ pub(crate) fn patched(current: &GraphicOverride, patch: Option<&Value>, reset: b
     Ok(out)
 }
 
+/// Apply a merge patch to a category's layer lines (#452).
+fn patched_layers(category: Category, current: &cc_core::LayerLines, patch: &Value) -> Result<cc_core::LayerLines> {
+    if !cc_core::has_layer_lines(category) {
+        return Err(EngineError::invalid("only walls have layer subcategories"));
+    }
+    let names: Vec<&str> = cc_core::LayerFunction::ALL.iter().map(|f| layer_name(*f)).collect();
+    let Some(map) = patch.as_object() else { return Err(EngineError::invalid("layers must be an object")) };
+    if let Some(bad) = map.keys().find(|k| !names.contains(&k.as_str())) {
+        return Err(EngineError::invalid(format!("unknown layer function `{bad}` (one of {})", names.join(", "))));
+    }
+    let mut out = patch_value(current, patch)?;
+    if out.repair() > 0 {
+        return Err(EngineError::invalid("weights must be between 0 and 10 mm"));
+    }
+    Ok(out)
+}
+
+/// A layer function's name in `layers` (as [`cc_core::LayerLines`] writes it).
+fn layer_name(f: cc_core::LayerFunction) -> &'static str {
+    match f {
+        cc_core::LayerFunction::Structure => "structure",
+        cc_core::LayerFunction::Substrate => "substrate",
+        cc_core::LayerFunction::Insulation => "insulation",
+        cc_core::LayerFunction::Finish => "finish",
+        cc_core::LayerFunction::Membrane => "membrane",
+    }
+}
+
 pub(crate) fn overrides_json(o: &GraphicOverride) -> Value {
     serde_json::to_value(o).unwrap_or(json!({}))
 }
@@ -117,11 +145,16 @@ fn graphics_json(p: &Project, g: &ViewGraphics) -> Value {
     json!({
         "categories": Category::ALL.iter().map(|c| {
             let cg = g.category(*c);
-            json!({"category": refs::category_name(*c), "visible": cg.visible, "overrides": overrides_json(&cg.overrides)})
+            let mut out = json!({"category": refs::category_name(*c), "visible": cg.visible, "overrides": overrides_json(&cg.overrides)});
+            if cc_core::has_layer_lines(*c) {
+                out["layers"] = serde_json::to_value(cg.layers).unwrap_or(json!({}));
+            }
+            out
         }).collect::<Vec<_>>(),
         "filters": g.filters.iter().map(|f| filter_use_json(p, f)).collect::<Vec<_>>(),
         "elements": g.elements.iter().map(|(id, o)| json!({"id": id.0, "overrides": overrides_json(o)})).collect::<Vec<_>>(),
         "hidden": g.hidden.iter().map(|id| id.0).collect::<Vec<_>>(),
+        "hidden_marks": g.hidden_marks.iter().map(|id| id.0).collect::<Vec<_>>(),
     })
 }
 
@@ -139,12 +172,15 @@ fn temporary_json(t: &TemporaryVisibility) -> Value {
 
 /// The visibility/graphics of a view (or of a view template): every
 /// category's visibility and overrides, the applied filters in order, the
-/// element overrides and hidden elements, the view's template and what it
+/// element overrides and hidden elements, the views whose marks it hides
+/// (`hidden_marks`, see `element_hide_in_view`), the view's template and what it
 /// controls, and what is temporarily hidden or isolated. Overrides are
 /// objects like `{"cut_lines": {"color": [255, 0, 0], "weight": 0.5,
 /// "pattern": "Dash"}, "projection_lines": {..}, "cut_fill": {"color": [..],
 /// "pattern": "Solid"}, "surface_fill": {..}, "halftone": true,
-/// "transparency": 0.5}` (absent attributes are not overridden).
+/// "transparency": 0.5}` (absent attributes are not overridden). Walls also
+/// give `layers`, the cut lines of their layers by function (see
+/// `view_graphics_set`).
 #[derive(Debug, Deserialize, Serialize, JsonSchema, Default)]
 #[serde(deny_unknown_fields)]
 pub struct ViewGraphicsGet {
@@ -180,7 +216,13 @@ impl Command for ViewGraphicsGet {
 /// Show or hide a category in a view (or view template) and change its
 /// graphic overrides: `overrides` is merged into the current ones (`null`
 /// resets one attribute; see `view_graphics_get`), `reset` clears them
-/// first. Refused when the view's template controls its categories.
+/// first; `layers` does the same for the cut lines of a wall's layers by
+/// their function, its subcategories. The marks a view draws of other
+/// views have categories too: `sectionmark` (sections in plans),
+/// `elevationmark` (elevation markers in plans) and `calloutmark` (callouts
+/// in their parent views); they only show or hide those marks (their
+/// overrides do not change them). Refused when the view's template
+/// controls its categories.
 #[derive(Debug, Deserialize, Serialize, JsonSchema, Default)]
 #[serde(deny_unknown_fields)]
 pub struct ViewGraphicsSet {
@@ -190,7 +232,8 @@ pub struct ViewGraphicsSet {
     /// Or a view template id or name.
     #[serde(default)]
     pub template: Option<Ref>,
-    /// Category (`wall`, `door`, `room`, `dimension`…).
+    /// Category (`wall`, `door`, `room`, `dimension`…, `sectionmark`,
+    /// `elevationmark`, `calloutmark`).
     pub category: String,
     /// Show (`true`) or hide (`false`) the category.
     #[serde(default)]
@@ -198,7 +241,14 @@ pub struct ViewGraphicsSet {
     /// Overrides to merge.
     #[serde(default)]
     pub overrides: Option<Value>,
-    /// Clear the category's overrides before merging.
+    /// The cut lines of the category's layers by function (its subcategories;
+    /// walls only), merged like `overrides`: `{"structure": {"weight": 0.7},
+    /// "finish": {"color": [128, 128, 128], "weight": 0.18}}`, with
+    /// `substrate`, `insulation` and `membrane` too; a layer line takes them
+    /// over the category's lines, under the element's own, filters and phase.
+    #[serde(default)]
+    pub layers: Option<Value>,
+    /// Clear the category's overrides (and its layers' lines) before merging.
     #[serde(default)]
     pub reset: bool,
 }
@@ -214,6 +264,12 @@ impl Command for ViewGraphicsSet {
         let mut g = graphics_of(p, target)?;
         let mut cg = g.category(category);
         cg.overrides = patched(&cg.overrides, self.overrides.as_ref(), self.reset)?;
+        if self.reset {
+            cg.layers = cc_core::LayerLines::default();
+        }
+        if let Some(patch) = &self.layers {
+            cg.layers = patched_layers(category, &cg.layers, patch)?;
+        }
         if let Some(v) = self.visible {
             cg.visible = v;
         }
@@ -288,13 +344,16 @@ impl Command for ElementOverrideSet {
 }
 
 /// Hide elements in one view (`hidden: false` shows them again). Hidden
-/// elements stay in the model and in other views.
+/// elements stay in the model and in other views. The id of a section, an
+/// elevation or a view with a callout hides the mark the view draws of it
+/// (a section's mark or an elevation's marker in a plan, a callout in its
+/// parent) in this view only; the result lists them in `hidden_marks`.
 #[derive(Debug, Deserialize, Serialize, JsonSchema, Default)]
 #[serde(deny_unknown_fields)]
 pub struct ElementHideInView {
     /// View id or name.
     pub view: Ref,
-    /// Element ids.
+    /// Element ids, or ids of sections, elevations and callout views whose marks to hide.
     pub ids: Vec<u64>,
     /// Hide (default) or unhide.
     #[serde(default = "yes")]
@@ -311,7 +370,23 @@ impl Command for ElementHideInView {
     fn run(self, s: &mut Session) -> Result<Value> {
         let p = s.project();
         let view = graphical_view(p, &self.view)?;
-        let ids = element_ids(p, &self.ids)?;
+        if self.ids.is_empty() {
+            return Err(EngineError::invalid("no elements given"));
+        }
+        // Elements, else views other views mark (ids are unique across both).
+        let mut ids = Vec::new();
+        let mut marks = Vec::new();
+        for &id in &self.ids {
+            if p.element(ElementId(id)).is_some() {
+                ids.push(ElementId(id));
+            } else if p.view(ViewId(id)).is_some_and(|v| v.mark_category().is_some()) {
+                marks.push(ViewId(id));
+            } else {
+                return Err(EngineError::not_found(format!(
+                    "no element, section, elevation or callout view with id {id}"
+                )));
+            }
+        }
         let tx = if self.hidden { t!("tx-hide-in-view") } else { t!("tx-unhide-in-view") };
         edit(s, tx, |e| {
             let v = e.view_mut(view).ok_or_else(|| EngineError::not_found("view"))?;
@@ -322,12 +397,22 @@ impl Command for ElementHideInView {
                     v.graphics.hidden.remove(&id);
                 }
             }
+            for id in marks {
+                if self.hidden {
+                    v.graphics.hidden_marks.insert(id);
+                } else {
+                    v.graphics.hidden_marks.remove(&id);
+                }
+            }
             Ok(())
         })?;
         let p = s.project();
-        Ok(
-            json!({ "view": view.0, "hidden": p.view(view).map(|v| v.graphics.hidden.iter().map(|i| i.0).collect::<Vec<_>>()) }),
-        )
+        let g = p.view(view).map(|v| &v.graphics);
+        Ok(json!({
+            "view": view.0,
+            "hidden": g.map(|g| g.hidden.iter().map(|i| i.0).collect::<Vec<_>>()),
+            "hidden_marks": g.map(|g| g.hidden_marks.iter().map(|i| i.0).collect::<Vec<_>>()),
+        }))
     }
 }
 

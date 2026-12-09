@@ -12,6 +12,9 @@ pub enum Category {
     Roof,
     Room,
     Grid,
+    /// Levels as drawn in elevations and sections: a line across the view
+    /// with a head (name and elevation) at its ends (see [`crate::level_head`]).
+    Level,
     Dimension,
     Text,
     Column,
@@ -34,6 +37,8 @@ pub enum Category {
     Sweep,
     /// Shaft openings through floors, ceilings and roofs.
     Shaft,
+    /// Markers of interior elevations in plans.
+    InteriorMarker,
     /// Parametric steel buildings: hosts of portal frames, purlins and girts.
     SteelBuilding,
     /// Parametric trusses: hosts of chords, diagonals and posts.
@@ -72,14 +77,32 @@ pub enum Category {
     Connection,
     /// Niches: recesses in one face of a wall, hosted like doors and windows.
     Niche,
+    /// Wall openings: plain holes through a wall (passages with no door or
+    /// frame), hosted like doors and windows.
+    WallOpening,
+    /// Tag types: what plans write by doors, windows, rooms, columns, beams
+    /// and footings (see [`crate::tag`]); their tags are drawn with their element.
+    Tag,
+    /// View mark types: how plans mark sections and elevations (see
+    /// [`crate::view_mark`]).
+    ViewMark,
+    /// The marks of sections in plans, as a view-graphics category: hiding
+    /// it hides them (they are drawn by their views, not by elements).
+    SectionMark,
+    /// The markers of elevations in plans, as a view-graphics category.
+    ElevationMark,
+    /// The callouts of detail and drafting views in their parent views, as
+    /// a view-graphics category.
+    CalloutMark,
 }
 
 impl Category {
-    pub const ALL: [Category; 42] = [
+    pub const ALL: [Category; 48] = [
         Category::Wall,
         Category::Door,
         Category::Window,
         Category::Niche,
+        Category::WallOpening,
         Category::Floor,
         Category::Ceiling,
         Category::Roof,
@@ -101,6 +124,7 @@ impl Category {
         Category::Component,
         Category::Room,
         Category::Grid,
+        Category::Level,
         Category::Dimension,
         Category::Text,
         Category::DetailLine,
@@ -109,9 +133,13 @@ impl Category {
         Category::DetailComponent,
         Category::LevelMark,
         Category::BarTag,
+        Category::SectionMark,
+        Category::ElevationMark,
+        Category::CalloutMark,
         Category::CadImport,
         Category::Mass,
         Category::Shaft,
+        Category::InteriorMarker,
         Category::SteelBuilding,
         Category::Truss,
         Category::Bracing,
@@ -121,23 +149,28 @@ impl Category {
     ];
 
     /// Every category by name: [`Category::ALL`] (the ones views draw and
-    /// filter) and title blocks, whose types sheets use.
-    pub const NAMED: [Category; Category::ALL.len() + 1] = {
-        let mut out = [Category::TitleBlock; Category::ALL.len() + 1];
+    /// filter), title blocks, whose types sheets use, tags, whose types plans
+    /// tag elements with, and view marks, whose types plans mark sections
+    /// and elevations with.
+    pub const NAMED: [Category; Category::ALL.len() + 3] = {
+        let mut out = [Category::TitleBlock; Category::ALL.len() + 3];
         let mut i = 0;
         while i < Category::ALL.len() {
             out[i] = Category::ALL[i];
             i += 1;
         }
+        out[Category::ALL.len() + 1] = Category::Tag;
+        out[Category::ALL.len() + 2] = Category::ViewMark;
         out
     };
 
     /// Categories with physical elements (shown in legends and 3D).
-    pub const MODEL: [Category; 24] = [
+    pub const MODEL: [Category; 25] = [
         Category::Wall,
         Category::Door,
         Category::Window,
         Category::Niche,
+        Category::WallOpening,
         Category::Floor,
         Category::Ceiling,
         Category::Roof,
@@ -161,11 +194,12 @@ impl Category {
     ];
 
     /// Categories that can be listed in a schedule.
-    pub const SCHEDULABLE: [Category; 27] = [
+    pub const SCHEDULABLE: [Category; 28] = [
         Category::Wall,
         Category::Door,
         Category::Window,
         Category::Niche,
+        Category::WallOpening,
         Category::Floor,
         Category::Ceiling,
         Category::Roof,
@@ -195,6 +229,12 @@ impl Category {
         Category::MODEL.contains(&self)
     }
 
+    /// Whether the category is that of the marks views draw of other views
+    /// (sections, elevations and callouts), which no element belongs to.
+    pub fn is_view_mark(self) -> bool {
+        matches!(self, Category::SectionMark | Category::ElevationMark | Category::CalloutMark)
+    }
+
     /// Translation key for the category name.
     pub fn key(self) -> &'static str {
         match self {
@@ -202,17 +242,24 @@ impl Category {
             Category::Door => "category-door",
             Category::Window => "category-window",
             Category::Niche => "category-niche",
+            Category::WallOpening => "category-wall-opening",
             Category::Floor => "category-floor",
             Category::Ceiling => "category-ceiling",
             Category::Roof => "category-roof",
             Category::Room => "category-room",
             Category::Grid => "category-grid",
+            Category::Level => "category-level",
             Category::Dimension => "category-dimension",
             Category::Text => "category-text",
             Category::LevelMark => "category-level-mark",
             Category::BarTag => "category-bar-tag",
             Category::Pile => "category-pile",
             Category::TitleBlock => "category-title-block",
+            Category::Tag => "category-tag",
+            Category::ViewMark => "category-view-mark",
+            Category::SectionMark => "category-section-mark",
+            Category::ElevationMark => "category-elevation-mark",
+            Category::CalloutMark => "category-callout-mark",
             Category::Column => "category-column",
             Category::Beam => "category-beam",
             Category::Stair => "category-stair",
@@ -220,6 +267,7 @@ impl Category {
             Category::Railing => "category-railing",
             Category::Sweep => "category-sweep",
             Category::Shaft => "category-shaft",
+            Category::InteriorMarker => "category-interior-marker",
             Category::SteelBuilding => "category-steel-building",
             Category::Truss => "category-truss",
             Category::Bracing => "category-bracing",
@@ -287,13 +335,21 @@ impl LayerFunction {
 }
 
 /// One material layer of a compound wall/floor/roof type, listed exterior first.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Layer {
     pub material: String,
     /// Thickness in meters.
     pub thickness: f64,
     #[serde(default)]
     pub function: LayerFunction,
+    /// Walls only: where the layer starts, meters above (negative: below)
+    /// the wall's bottom at each point along it (see [`crate::layer_extent`]).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub base_offset: f64,
+    /// Walls only: the layer's height from its own bottom, never past the
+    /// wall's top (`None`: up to the wall's top).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
 }
 
 /// Purpose of a wall type.
@@ -356,6 +412,9 @@ pub enum TypeData {
         /// A curtain wall type: a grid of panels and mullions instead of layers.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         curtain: Option<crate::curtain::CurtainSystem>,
+        /// Walls made of this type are structural unless told otherwise.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        structural: bool,
     },
     Door {
         width: f64,
@@ -386,9 +445,11 @@ pub enum TypeData {
     },
     /// Rooms have no type parameters yet; the type groups them in schedules.
     Room {},
-    /// Grid line with a bubble of `bubble` paper millimeters.
+    /// Grid line with a bubble of `bubble` paper millimeters, drawn as `style` says.
     Grid {
         bubble: f64,
+        #[serde(default)]
+        style: crate::grid::GridStyle,
     },
     /// Dimensions with text of `text_size` paper millimeters, drawn as `style` says.
     Dimension {
@@ -408,6 +469,18 @@ pub enum TypeData {
     /// Bar tags with text of `text_size` paper millimeters.
     BarTag {
         text_size: f64,
+    },
+    /// Tags of `target` elements in plans, drawn as `style` says.
+    Tag {
+        target: crate::tag::TagTarget,
+        #[serde(default)]
+        style: crate::tag::TagStyle,
+    },
+    /// Marks of sections or elevations in plans, drawn as `style` says.
+    ViewMark {
+        kind: crate::view_mark::MarkKind,
+        #[serde(default)]
+        style: crate::view_mark::MarkStyle,
     },
     LevelMark {
         text_size: f64,
@@ -464,10 +537,21 @@ pub enum TypeData {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mass_per_meter: Option<f64>,
     },
-    /// Pipes of outside `diameter`.
+    /// Pipes of outside `diameter`. A type of a pipe series takes its
+    /// diameter from the series row `size` (kept in step by
+    /// `EditCtx::finish`); a free type may give its inside diameter.
     Pipe {
         diameter: f64,
         material: String,
+        /// The pipe series the type is a size of.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        series: Option<crate::PipeSeriesId>,
+        /// The series row's size label.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        size: String,
+        /// Inside diameter of a free type, m.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inside: Option<f64>,
     },
     /// Conduits of outside `diameter`.
     Conduit {
@@ -575,6 +659,8 @@ pub enum TypeData {
     },
     /// Shaft openings (no properties of their own).
     Shaft {},
+    /// Interior elevation markers (no properties of their own).
+    InteriorMarker {},
     /// Steel buildings (no properties of their own; types name them).
     SteelBuilding {},
     /// Trusses (no properties of their own; types name them).
@@ -627,6 +713,17 @@ impl TypeData {
         TypeData::Rebar { diameter, material, grade: String::new(), mass_per_meter: None }
     }
 
+    /// A type of reinforcing bars of `diameter` in `material` and steel
+    /// `grade` (`CA-50`), with the mass per meter of a round bar.
+    pub fn graded_rebar(diameter: f64, material: String, grade: &str) -> TypeData {
+        TypeData::Rebar { diameter, material, grade: grade.to_string(), mass_per_meter: None }
+    }
+
+    /// A free pipe type (no series) of outside `diameter` in `material`.
+    pub fn pipe(diameter: f64, material: String) -> TypeData {
+        TypeData::Pipe { diameter, material, series: None, size: String::new(), inside: None }
+    }
+
     /// Material names referenced by this type.
     pub fn materials(&self) -> Vec<&str> {
         match self {
@@ -674,11 +771,14 @@ impl TypeData {
             | TypeData::Text { .. }
             | TypeData::LevelMark { .. }
             | TypeData::BarTag { .. }
+            | TypeData::Tag { .. }
+            | TypeData::ViewMark { .. }
             | TypeData::CadImport {}
             | TypeData::DetailLine {}
             | TypeData::FilledRegion { .. }
             | TypeData::MaskingRegion {}
             | TypeData::Shaft {}
+            | TypeData::InteriorMarker {}
             | TypeData::SteelBuilding {}
             | TypeData::Truss {}
             | TypeData::Bracing {}
@@ -754,11 +854,14 @@ impl TypeData {
             | TypeData::Text { .. }
             | TypeData::LevelMark { .. }
             | TypeData::BarTag { .. }
+            | TypeData::Tag { .. }
+            | TypeData::ViewMark { .. }
             | TypeData::CadImport {}
             | TypeData::DetailLine {}
             | TypeData::FilledRegion { .. }
             | TypeData::MaskingRegion {}
             | TypeData::Shaft {}
+            | TypeData::InteriorMarker {}
             | TypeData::SteelBuilding {}
             | TypeData::Truss {}
             | TypeData::Bracing {}
@@ -981,6 +1084,8 @@ impl ElementType {
             TypeData::Text { .. } => Category::Text,
             TypeData::LevelMark { .. } => Category::LevelMark,
             TypeData::BarTag { .. } => Category::BarTag,
+            TypeData::Tag { .. } => Category::Tag,
+            TypeData::ViewMark { .. } => Category::ViewMark,
             TypeData::Pile { .. } => Category::Pile,
             TypeData::Column { .. } => Category::Column,
             TypeData::Beam { .. } => Category::Beam,
@@ -1002,6 +1107,7 @@ impl ElementType {
             TypeData::Mass { .. } => Category::Mass,
             TypeData::Sweep { .. } => Category::Sweep,
             TypeData::Shaft {} => Category::Shaft,
+            TypeData::InteriorMarker {} => Category::InteriorMarker,
             TypeData::SteelBuilding {} => Category::SteelBuilding,
             TypeData::Truss {} => Category::Truss,
             TypeData::Bracing {} => Category::Bracing,
@@ -1107,6 +1213,11 @@ impl ElementType {
     }
 
     /// Width/height of an opening type (doors, windows).
+    /// Whether walls of this type are made structural (a wall type's default).
+    pub fn structural_wall(&self) -> bool {
+        matches!(self.data, TypeData::Wall { structural: true, .. })
+    }
+
     pub fn opening_size(&self) -> Option<(f64, f64)> {
         match &self.data {
             TypeData::Door { width, height, .. } | TypeData::Window { width, height, .. } => Some((*width, *height)),
@@ -1170,11 +1281,14 @@ impl ElementType {
             | TypeData::Text { .. }
             | TypeData::LevelMark { .. }
             | TypeData::BarTag { .. }
+            | TypeData::Tag { .. }
+            | TypeData::ViewMark { .. }
             | TypeData::CadImport {}
             | TypeData::DetailLine {}
             | TypeData::FilledRegion { .. }
             | TypeData::MaskingRegion {}
             | TypeData::Shaft {}
+            | TypeData::InteriorMarker {}
             | TypeData::SteelBuilding {}
             | TypeData::Truss {}
             | TypeData::Bracing {}

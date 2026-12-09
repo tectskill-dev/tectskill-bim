@@ -12,10 +12,17 @@ use glam::DVec2;
 
 /// A name key and a value.
 pub(crate) type Sized1 = (&'static str, f64);
+/// A bar type: key, diameter, steel grade (empty for none).
+pub(crate) type Rebar = (&'static str, f64, &'static str);
 /// A name key and two values.
 pub(crate) type Sized2 = (&'static str, f64, f64);
 /// A name key and three values.
 pub(crate) type Sized3 = (&'static str, f64, f64, f64);
+
+/// A template pipe type: its name key, the diameter it had before pipe
+/// series (format 28 and older), and the built-in series code and size
+/// label it is now a size of.
+pub(crate) type PipeSpec = (&'static str, f64, &'static str, &'static str);
 
 /// A library type whose name states a size: the library's name key, the
 /// key used instead, and the parameters (keys) set to that size.
@@ -30,6 +37,9 @@ pub(crate) struct TemplateSpec {
     pub masonry: [Sized2; 2],
     /// The gypsum partition: key, thickness.
     pub partition: Sized1,
+    /// The reinforced concrete walls (one structure layer, structural):
+    /// key, thickness.
+    pub concrete_walls: [Sized1; 3],
     /// The swing doors: key, width, height.
     pub doors: [Sized2; 2],
     /// The fixed windows: key, width, height, sill.
@@ -53,16 +63,18 @@ pub(crate) struct TemplateSpec {
     pub column_steel_tube: Sized2,
     /// Steel I beam: key, (width, height, web, flange).
     pub beam_steel_i: (&'static str, [f64; 4]),
-    /// Reinforcing bars: key, diameter.
-    pub rebars: [Sized1; 5],
+    /// Reinforcing bars: key, diameter, steel grade (empty for none).
+    pub rebars: [Rebar; 5],
+    /// One more bar type, added last so the template's other ids stay (#437).
+    pub extra_rebar: Rebar,
     /// Pad, strip and slab footings: key, width, length, thickness.
     pub footings: [Sized3; 3],
     /// Stair: key, width, maximum riser, tread.
     pub stair: Sized3,
     /// Railing: key, height, post spacing.
     pub railing: Sized2,
-    /// Supply pipes, then drain pipes: key, diameter.
-    pub pipes: [Sized1; 7],
+    /// Supply pipes, then drain pipes: key, old diameter, series code, size.
+    pub pipes: [PipeSpec; 7],
     /// Conduits: key, diameter.
     pub conduits: [Sized1; 3],
     /// Grid: key, bubble size (paper mm).
@@ -105,6 +117,11 @@ const METRIC: TemplateSpec = TemplateSpec {
     first_level: 3.0,
     masonry: [("tpl-type-masonry-15", 0.02, 0.11), ("tpl-type-masonry-25", 0.025, 0.20)],
     partition: ("tpl-type-drywall-10", 0.10),
+    concrete_walls: [
+        ("tpl-type-concrete-wall-15", 0.15),
+        ("tpl-type-concrete-wall-20", 0.20),
+        ("tpl-type-concrete-wall-25", 0.25),
+    ],
     doors: [("tpl-type-door-80", 0.8, 2.1), ("tpl-type-door-90", 0.9, 2.1)],
     windows: [("tpl-type-window-120", 1.2, 1.2, 1.0), ("tpl-type-window-150", 1.5, 1.0, 1.1)],
     operable: [
@@ -121,13 +138,16 @@ const METRIC: TemplateSpec = TemplateSpec {
     column_steel_h: ("tpl-type-column-steel-h", 0.2, 0.009, 0.015),
     column_steel_tube: ("tpl-type-column-steel-tube", 0.15, 0.006),
     beam_steel_i: ("tpl-type-beam-steel-i", [0.15, 0.3, 0.0071, 0.0107]),
+    // The usual bar diameters of NBR 7480: CA-60 wire for 5.0 mm, CA-50
+    // bars from 6.3 mm up (#437).
     rebars: [
-        ("tpl-type-rebar-5", 0.005),
-        ("tpl-type-rebar-8", 0.008),
-        ("tpl-type-rebar-10", 0.010),
-        ("tpl-type-rebar-12", 0.0125),
-        ("tpl-type-rebar-16", 0.016),
+        ("tpl-type-rebar-5", 0.005, "CA-60"),
+        ("tpl-type-rebar-8", 0.008, "CA-50"),
+        ("tpl-type-rebar-10", 0.010, "CA-50"),
+        ("tpl-type-rebar-12", 0.0125, "CA-50"),
+        ("tpl-type-rebar-16", 0.016, "CA-50"),
     ],
+    extra_rebar: ("tpl-type-rebar-6", 0.0063, "CA-50"),
     footings: [
         ("tpl-type-footing-pad", 1.0, 1.0, 0.4),
         ("tpl-type-footing-strip", 0.2, 1.0, 0.4),
@@ -136,13 +156,13 @@ const METRIC: TemplateSpec = TemplateSpec {
     stair: ("tpl-type-stair", 1.0, 0.18, 0.28),
     railing: ("tpl-type-railing", 1.1, 1.2),
     pipes: [
-        ("tpl-type-pipe-20", 0.020),
-        ("tpl-type-pipe-25", 0.025),
-        ("tpl-type-pipe-32", 0.032),
-        ("tpl-type-pipe-sewer-40", 0.040),
-        ("tpl-type-pipe-sewer-50", 0.050),
-        ("tpl-type-pipe-sewer-75", 0.075),
-        ("tpl-type-pipe-sewer-100", 0.100),
+        ("tpl-type-pipe-20", 0.020, "BR-PVC-SOLD", "20 mm"),
+        ("tpl-type-pipe-25", 0.025, "BR-PVC-SOLD", "25 mm"),
+        ("tpl-type-pipe-32", 0.032, "BR-PVC-SOLD", "32 mm"),
+        ("tpl-type-pipe-sewer-40", 0.040, "BR-PVC-ESG-N", "DN 40"),
+        ("tpl-type-pipe-sewer-50", 0.050, "BR-PVC-ESG-N", "DN 50"),
+        ("tpl-type-pipe-sewer-75", 0.075, "BR-PVC-ESG-N", "DN 75"),
+        ("tpl-type-pipe-sewer-100", 0.100, "BR-PVC-ESG-N", "DN 100"),
     ],
     conduits: [("tpl-type-conduit-20", 0.020), ("tpl-type-conduit-25", 0.025), ("tpl-type-conduit-32", 0.032)],
     grid: ("tpl-type-grid", 8.0),
@@ -169,6 +189,11 @@ const IMPERIAL: TemplateSpec = TemplateSpec {
         ("tpl-imp-type-masonry-10", 0.75 * INCH, 8.5 * INCH),
     ],
     partition: ("tpl-imp-type-drywall-4", 4.875 * INCH),
+    concrete_walls: [
+        ("tpl-imp-type-concrete-wall-6", 6.0 * INCH),
+        ("tpl-imp-type-concrete-wall-8", 8.0 * INCH),
+        ("tpl-imp-type-concrete-wall-10", 10.0 * INCH),
+    ],
     doors: [("tpl-imp-type-door-32", 32.0 * INCH, 80.0 * INCH), ("tpl-imp-type-door-36", 36.0 * INCH, 80.0 * INCH)],
     windows: [
         ("tpl-imp-type-window-48", 48.0 * INCH, 48.0 * INCH, 36.0 * INCH),
@@ -192,12 +217,13 @@ const IMPERIAL: TemplateSpec = TemplateSpec {
     beam_steel_i: ("tpl-imp-type-beam-steel-i", [6.5 * INCH, 12.0 * INCH, 0.25 * INCH, 0.375 * INCH]),
     // Bar sizes #n are n/8" across.
     rebars: [
-        ("tpl-imp-type-rebar-3", 0.375 * INCH),
-        ("tpl-imp-type-rebar-4", 0.5 * INCH),
-        ("tpl-imp-type-rebar-5", 0.625 * INCH),
-        ("tpl-imp-type-rebar-6", 0.75 * INCH),
-        ("tpl-imp-type-rebar-8", 1.0 * INCH),
+        ("tpl-imp-type-rebar-3", 0.375 * INCH, ""),
+        ("tpl-imp-type-rebar-4", 0.5 * INCH, ""),
+        ("tpl-imp-type-rebar-5", 0.625 * INCH, ""),
+        ("tpl-imp-type-rebar-6", 0.75 * INCH, ""),
+        ("tpl-imp-type-rebar-8", 1.0 * INCH, ""),
     ],
+    extra_rebar: ("tpl-imp-type-rebar-7", 0.875 * INCH, ""),
     footings: [
         ("tpl-imp-type-footing-pad", 3.0 * FOOT, 3.0 * FOOT, 12.0 * INCH),
         ("tpl-imp-type-footing-strip", 8.0 * INCH, 3.0 * FOOT, 16.0 * INCH),
@@ -208,13 +234,13 @@ const IMPERIAL: TemplateSpec = TemplateSpec {
     stair: ("tpl-imp-type-stair", 3.0 * FOOT, 7.75 * INCH, 10.0 * INCH),
     railing: ("tpl-imp-type-railing", 42.0 * INCH, 4.0 * FOOT),
     pipes: [
-        ("tpl-imp-type-pipe-1-2", 0.5 * INCH),
-        ("tpl-imp-type-pipe-3-4", 0.75 * INCH),
-        ("tpl-imp-type-pipe-1", 1.0 * INCH),
-        ("tpl-imp-type-pipe-sewer-1-1-2", 1.5 * INCH),
-        ("tpl-imp-type-pipe-sewer-2", 2.0 * INCH),
-        ("tpl-imp-type-pipe-sewer-3", 3.0 * INCH),
-        ("tpl-imp-type-pipe-sewer-4", 4.0 * INCH),
+        ("tpl-imp-type-pipe-1-2", 0.5 * INCH, "US-PVC-SCH40", "1/2\""),
+        ("tpl-imp-type-pipe-3-4", 0.75 * INCH, "US-PVC-SCH40", "3/4\""),
+        ("tpl-imp-type-pipe-1", 1.0 * INCH, "US-PVC-SCH40", "1\""),
+        ("tpl-imp-type-pipe-sewer-1-1-2", 1.5 * INCH, "US-PVC-DWV", "1-1/2\""),
+        ("tpl-imp-type-pipe-sewer-2", 2.0 * INCH, "US-PVC-DWV", "2\""),
+        ("tpl-imp-type-pipe-sewer-3", 3.0 * INCH, "US-PVC-DWV", "3\""),
+        ("tpl-imp-type-pipe-sewer-4", 4.0 * INCH, "US-PVC-DWV", "4\""),
     ],
     conduits: [
         ("tpl-imp-type-conduit-1-2", 0.5 * INCH),
@@ -304,6 +330,9 @@ pub struct Defaults {
     /// Rebar: cover, stirrup spacing, and the diameters of the bar types
     /// sought for main bars, top bars and stirrups.
     pub rebar: [f64; 5],
+    /// The template's niche type, also made by the first niche of a project
+    /// without one: name key, width, height, depth, sill.
+    pub niche: (&'static str, [f64; 4]),
 }
 
 impl Defaults {
@@ -340,6 +369,7 @@ const METRIC_DEFAULTS: Defaults = Defaults {
     terrain: (crate::topography::DEFAULT_CONTOUR_INTERVAL, crate::topography::DEFAULT_BASE_DEPTH),
     curtain: (1.5, 0.05, 0.15, 0.024),
     rebar: [0.025, 0.15, 0.010, 0.008, 0.005],
+    niche: ("tpl-type-niche-60", [0.6, 0.6, 0.1, 0.9]),
 };
 
 const IMPERIAL_DEFAULTS: Defaults = Defaults {
@@ -371,6 +401,8 @@ const IMPERIAL_DEFAULTS: Defaults = Defaults {
     // Lines every 5'-0", 2" x 6" mullions, 1" insulating glass.
     curtain: (5.0 * FOOT, 2.0 * INCH, 6.0 * INCH, 1.0 * INCH),
     rebar: [1.5 * INCH, 6.0 * INCH, 0.5 * INCH, 0.375 * INCH, 0.375 * INCH],
+    // 2'-0" x 2'-0", 4" deep, 3'-0" above the floor.
+    niche: ("tpl-imp-type-niche-24", [24.0 * INCH, 24.0 * INCH, 4.0 * INCH, 36.0 * INCH]),
 };
 
 impl TemplateSpec {
@@ -421,8 +453,29 @@ mod tests {
         assert_eq!(p.units, crate::Units::default());
         let levels: Vec<_> = p.levels.iter().map(|l| (l.id, l.elevation)).collect();
         assert_eq!(levels, [(LevelId(1), 0.0), (LevelId(2), 3.0)]);
-        assert_eq!((p.types.len(), p.views.len(), p.materials.len(), p.profiles.len()), (64, 15, 13, 6));
-        assert_eq!(p.next_id(), 102);
+        assert_eq!((p.types.len(), p.views.len(), p.materials.len(), p.profiles.len()), (77, 15, 13, 6));
+        // The two pipe series take ids 110 and 111, the niche type (issue #304) 112,
+        // the concrete wall types (issue #366) 113 to 115 and the Ø 6,3 mm bar
+        // type (issue #437) the last one.
+        assert_eq!(p.next_id(), 117);
+        let bar = &p.types[&ElementTypeId(116)];
+        assert_eq!((bar.category(), bar.name.as_str()), (Category::Rebar, "Barra Ø 6,3 mm"));
+        assert!(
+            matches!(&bar.data, TypeData::Rebar { diameter, grade, .. } if *diameter == 0.0063 && grade == "CA-50")
+        );
+        for (id, name, thickness) in [
+            (113, "Parede de concreto 15 cm", 0.15),
+            (114, "Parede de concreto 20 cm", 0.2),
+            (115, "Parede de concreto 25 cm", 0.25),
+        ] {
+            let t = &p.types[&ElementTypeId(id)];
+            assert_eq!((t.category(), t.name.as_str(), t.thickness()), (Category::Wall, name, thickness));
+            assert!(t.structural_wall());
+        }
+        let niche = &p.types[&ElementTypeId(112)];
+        assert_eq!((niche.category(), niche.name.as_str()), (Category::Niche, "Nicho 60x60x10"));
+        assert_eq!(niche.opening_size(), Some((0.6, 0.6)));
+        assert_eq!((niche.opening_depth(), niche.default_sill()), (Some(0.1), 0.9));
         for (id, name) in [
             (3, "Alvenaria 15 cm"),
             (5, "Divisória gesso 10 cm"),
@@ -439,6 +492,10 @@ mod tests {
             (63, "Luminária de teto 100 VA"),
             (84, "Carimbo padrão"),
             (95, "Porta-janela 2 folhas 140x220"),
+            (102, "Etiqueta de porta"),
+            (107, "Etiqueta de fundação"),
+            (108, "Marca de corte"),
+            (109, "Marca de elevação"),
         ] {
             assert_eq!(p.types[&ElementTypeId(id)].name, name, "type {id}");
         }
@@ -538,7 +595,10 @@ mod tests {
                     _ => {}
                 },
                 TypeData::Beam { width, height, .. } => sizes.extend([*width, *height]),
-                TypeData::Rebar { diameter, .. } | TypeData::Pipe { diameter, .. } => sizes.push(*diameter),
+                // Pipes of a series have the standard's sizes, not round ones.
+                TypeData::Rebar { diameter, .. } | TypeData::Pipe { diameter, series: None, .. } => {
+                    sizes.push(*diameter)
+                }
                 TypeData::Conduit { diameter, .. } => sizes.push(*diameter),
                 TypeData::Foundation { width, length, thickness, .. } => sizes.extend([*width, *length, *thickness]),
                 TypeData::Stair { width, max_riser, tread, .. } => sizes.extend([*width, *max_riser, *tread]),
@@ -597,7 +657,7 @@ mod tests {
         sizes.extend([d.tray_clearance, d.conductor.1, d.pipes.0, -d.pipes.1, d.terrain.0, d.terrain.1]);
         sizes.extend([r.min_riser, r.min_tread, r.blondel_min, r.blondel_max, d.flights.0, d.flights.1, d.flights.2]);
         sizes.extend([d.ramp_rules.max_flight_rise, d.ramp_rules.min_landing, d.curtain.0, d.curtain.1, d.curtain.2]);
-        sizes.extend(d.door.iter().chain(&d.devices).chain(&d.rebar));
+        sizes.extend(d.door.iter().chain(&d.devices).chain(&d.rebar).chain(&d.niche.1));
         for v in sizes {
             assert!(sixteenths(v), "{v} m is not a whole 1/16\"");
         }

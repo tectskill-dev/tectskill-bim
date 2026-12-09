@@ -87,6 +87,7 @@ impl ViewKind {
                 | ViewKind::CeilingPlan { .. }
                 | ViewKind::Section { .. }
                 | ViewKind::Elevation { .. }
+                | ViewKind::InteriorElevation { .. }
         )
     }
 }
@@ -116,6 +117,20 @@ impl View {
     pub fn is_detail(&self) -> bool {
         self.callout.is_some() && !self.is_drafting()
     }
+
+    /// The view-graphics category of the mark other views draw of this one:
+    /// its callout in its parent, else a section's mark or an elevation's
+    /// marker in plans; `None` for views no other view marks.
+    pub fn mark_category(&self) -> Option<crate::Category> {
+        if self.callout.is_some() {
+            return Some(crate::Category::CalloutMark);
+        }
+        match self.kind {
+            ViewKind::Section { .. } => Some(crate::Category::SectionMark),
+            ViewKind::Elevation { .. } => Some(crate::Category::ElevationMark),
+            _ => None,
+        }
+    }
 }
 
 impl Project {
@@ -142,6 +157,13 @@ impl Project {
         match (&mut kind, &parent.kind) {
             (ViewKind::Section { .. }, ViewKind::Section { .. })
             | (ViewKind::Elevation { .. }, ViewKind::Elevation { .. }) => kind = parent.kind.clone(),
+            // A detail of an interior elevation keeps its own crop.
+            (ViewKind::InteriorElevation { .. }, ViewKind::InteriorElevation { .. }) => {
+                kind = parent.kind.clone();
+                if let ViewKind::InteriorElevation { auto_extents, .. } = &mut kind {
+                    *auto_extents = false;
+                }
+            }
             (ViewKind::FloorPlan { level, .. }, ViewKind::FloorPlan { level: l, .. })
             | (ViewKind::CeilingPlan { level, .. }, ViewKind::CeilingPlan { level: l, .. }) => *level = *l,
             _ => return None,

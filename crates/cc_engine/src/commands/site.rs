@@ -273,7 +273,7 @@ impl Command for SiteContextImport {
             (Some(_), Some(_)) => return Err(EngineError::invalid("give data or path, not both")),
             (Some(d), None) => d,
             (None, Some(path)) => {
-                s.require_files("path")?;
+                s.require_read("path", path)?;
                 let meta =
                     std::fs::metadata(path).map_err(|e| EngineError::invalid(format!("{}: {e}", path.display())))?;
                 if meta.len() > osm::MAX_JSON as u64 {
@@ -327,6 +327,7 @@ impl Command for SiteContextImport {
                         top: None,
                         floors: Vec::new(),
                         sketch: None,
+                        plan_label: Default::default(),
                     };
                     let id = add_element(e, level, mass_type, ElementKind::Mass(mass));
                     if let Some(el) = e.element_mut(id) {

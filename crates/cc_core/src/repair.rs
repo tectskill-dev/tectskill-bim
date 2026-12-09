@@ -2,7 +2,7 @@
 //! invalid numbers and dangling references are removed or reset so the rest
 //! of the program can rely on a consistent model.
 
-use crate::{Element, ElementKind, Project, TypeData, ViewKind, WallTop};
+use crate::{Element, ElementKind, Project, TypeData, ViewId, ViewKind, WallTop};
 use glam::DVec2;
 
 fn finite(values: &[f64]) -> bool {
@@ -24,7 +24,9 @@ fn top_ok(top: WallTop) -> bool {
 fn element_is_valid(e: &Element) -> bool {
     match &e.kind {
         ElementKind::Wall(w) => finite(&[w.base_offset, w.height]) && finite_points(&[w.start, w.end]) && top_ok(w.top),
-        ElementKind::Door(h) | ElementKind::Window(h) | ElementKind::Niche(h) => finite(&[h.offset, h.sill_height]),
+        ElementKind::Door(h) | ElementKind::Window(h) | ElementKind::Niche(h) | ElementKind::WallOpening(h) => {
+            finite(&[h.offset, h.sill_height])
+        }
         ElementKind::Floor(f) => f.height_offset.is_finite() && f.boundary.len() >= 3 && finite_points(&f.boundary),
         ElementKind::Ceiling(c) => c.height_offset.is_finite() && c.boundary.len() >= 3 && finite_points(&c.boundary),
         ElementKind::Roof(r) => {
@@ -101,6 +103,7 @@ fn element_is_valid(e: &Element) -> bool {
         ElementKind::Mass(m) => m.is_valid(),
         ElementKind::Sweep(s) => s.is_valid(),
         ElementKind::Shaft(s) => s.is_valid() && top_ok(s.top),
+        ElementKind::InteriorMarker(m) => m.is_valid(),
         // Out-of-range values are reset by `repair_member_hosts`, which keeps the members.
         ElementKind::SteelBuilding(_) => true,
         ElementKind::Truss(t) => t.start.is_finite() && t.end.is_finite(),
@@ -171,19 +174,23 @@ impl Project {
                 TypeData::Wall { layers, curtain, .. } => {
                     for layer in layers.iter_mut() {
                         repairs += usize::from(fix_positive(&mut layer.thickness, 0.01));
+                        repairs += crate::layer_extent::repair(layer);
                     }
                     if let Some(c) = curtain {
                         repairs += c.repair(&is_component);
                     }
                 }
+                // Floors and roofs take no layer extents.
                 TypeData::Floor { layers } => {
                     for layer in layers.iter_mut() {
                         repairs += usize::from(fix_positive(&mut layer.thickness, 0.01));
+                        repairs += crate::layer_extent::clear(layer);
                     }
                 }
                 TypeData::Roof { layers, framing, .. } => {
                     for layer in layers.iter_mut() {
                         repairs += usize::from(fix_positive(&mut layer.thickness, 0.01));
+                        repairs += crate::layer_extent::clear(layer);
                     }
                     repairs += framing.repair();
                 }
@@ -198,7 +205,8 @@ impl Project {
                     }
                 }
                 TypeData::Ceiling { thickness, .. } => repairs += usize::from(fix_positive(thickness, 0.02)),
-                TypeData::Grid { bubble } => repairs += usize::from(fix_positive(bubble, 8.0)),
+                TypeData::Grid { bubble, style } => repairs += usize::from(fix_positive(bubble, 8.0)) + style.repair(),
+                TypeData::ViewMark { style, .. } => repairs += style.repair(),
                 TypeData::Dimension { text_size, style } => {
                     repairs += usize::from(fix_positive(text_size, 2.5)) + style.repair()
                 }
@@ -207,6 +215,7 @@ impl Project {
                     repairs += crate::level_mark::repair_type(text_size, datum)
                 }
                 TypeData::BarTag { text_size } => repairs += crate::bar_tag::repair_type(text_size),
+                TypeData::Tag { style, .. } => repairs += style.repair(),
                 TypeData::Pile { section, .. } => repairs += usize::from(section.repair()),
                 TypeData::Room {}
                 | TypeData::CadImport {}
@@ -215,6 +224,7 @@ impl Project {
                 | TypeData::MaskingRegion {}
                 | TypeData::Mass { .. }
                 | TypeData::Shaft {}
+                | TypeData::InteriorMarker {}
                 | TypeData::SteelBuilding {}
                 | TypeData::Truss {}
                 | TypeData::Bracing {}
@@ -414,6 +424,8 @@ impl Project {
         // Fill patterns: valid patterns, and references to patterns that are gone dropped.
         repairs += self.repair_fill_patterns();
         repairs += self.repair_profiles();
+        // Pipe series, and pipe types whose series or size is gone, or whose diameter is not their row's.
+        repairs += self.repair_pipe_series();
         // Column and beam types pointing to profiles that are gone keep their box.
         repairs += self.repair_type_profiles();
 
@@ -424,6 +436,12 @@ impl Project {
         let materials: std::collections::BTreeSet<String> = self.materials.iter().map(|m| m.name.clone()).collect();
         for e in self.elements.values_mut().filter(|e| !e.paints.is_empty()) {
             repairs += crate::paint::repair(&mut e.paints, &|m| materials.contains(m));
+        }
+
+        // Plugin data of bad plugin ids, not JSON or too large.
+        repairs += crate::plugin_data::repair(&mut self.plugin_data);
+        for e in self.elements.values_mut().filter(|e| !e.plugin_data.is_empty()) {
+            repairs += crate::plugin_data::repair(&mut e.plugin_data);
         }
 
         // Mass floors on levels that are gone.
@@ -437,6 +455,16 @@ impl Project {
             }
         }
 
+        // Spline walls: a curve that makes no wall goes (the wall is straight between its ends).
+        repairs += self.repair_wall_splines();
+
+        // Sweep paths: their arcs' bulges in range (before the paths are checked).
+        for e in self.elements.values_mut() {
+            if let ElementKind::Sweep(s) = &mut e.kind {
+                repairs += s.repair();
+            }
+        }
+
         // Elements: repeat until stable, since removing a wall orphans what it hosts.
         loop {
             let invalid: Vec<_> = self
@@ -446,24 +474,16 @@ impl Project {
                     let type_ok = self.element_type(e.type_id).is_some_and(|t| t.category() == e.category());
                     let level_ok = self.level(e.level).is_some();
                     let host_ok = match &e.kind {
-                        ElementKind::Door(h) | ElementKind::Window(h) | ElementKind::Niche(h) => {
-                            self.element(h.host).is_some_and(|w| w.as_wall().is_some())
+                        // A spline wall hosts none yet.
+                        ElementKind::Door(h)
+                        | ElementKind::Window(h)
+                        | ElementKind::Niche(h)
+                        | ElementKind::WallOpening(h) => {
+                            self.element(h.host).and_then(|w| w.as_wall()).is_some_and(|w| w.spline.is_none())
                         }
                         // Wall bars in walls, slab bars in floors and foundation
                         // slabs, the other layouts in beams and columns.
-                        ElementKind::Rebar(r) => self.element(r.host).is_some_and(|h| match &h.kind {
-                            ElementKind::Wall(_) => r.layout.in_wall(),
-                            ElementKind::Floor(_) => r.layout.in_slab(),
-                            ElementKind::Foundation(f) => match f.shape {
-                                crate::FoundationShape::Slab { .. } => r.layout.in_slab(),
-                                crate::FoundationShape::Strip { .. } => r.layout.fits_strip(),
-                                crate::FoundationShape::Pad { .. } => false,
-                            },
-                            ElementKind::Beam(_) | ElementKind::Column(_) => {
-                                !r.layout.in_wall() && !r.layout.in_slab() && !r.layout.in_strip()
-                            }
-                            _ => false,
-                        }),
+                        ElementKind::Rebar(r) => self.rebar_host_fits(r),
                         ElementKind::Dimension(d) => self.view(d.view).is_some(),
                         ElementKind::Text(t) => self.view(t.view).is_some(),
                         ElementKind::LevelMark(m) => self.view(m.view).is_some(),
@@ -490,7 +510,9 @@ impl Project {
                         ElementKind::Valve(v) => {
                             self.element(v.host).is_some_and(|h| matches!(h.kind, ElementKind::Pipe(_)))
                         }
-                        ElementKind::WallFraming(f) => self.element(f.wall).is_some_and(|w| w.as_wall().is_some()),
+                        ElementKind::WallFraming(f) => {
+                            self.element(f.wall).and_then(|w| w.as_wall()).is_some_and(|w| w.spline.is_none())
+                        }
                         ElementKind::Connection(c) => self.element(c.member).is_some_and(|m| c.fits(&m.kind)),
                         _ => true,
                     };
@@ -530,11 +552,22 @@ impl Project {
             crate::RefTarget::Element(id) => ids.contains(&id),
             crate::RefTarget::Level(id) => level_ids.contains(&id),
         };
+        let plans: std::collections::BTreeSet<_> = self.views.values().filter(|v| v.is_plan()).map(|v| v.id).collect();
         for e in self.elements.values_mut() {
             let ElementKind::Dimension(d) = &mut e.kind else { continue };
             for r in d.all_refs_mut() {
                 if r.is_some_and(|r| !exists(r.target) || !r.is_finite()) {
                     *r = None;
+                    repairs += 1;
+                }
+            }
+            // A lock that cannot hold goes; one its dimension no longer shows takes the value shown (#447).
+            if let Some(value) = d.locked {
+                if !(d.can_lock() && plans.contains(&d.view) && value.is_finite() && value > 0.0) {
+                    d.locked = None;
+                    repairs += 1;
+                } else if d.breaks_lock() {
+                    d.locked = Some(d.value());
                     repairs += 1;
                 }
             }
@@ -617,6 +650,14 @@ impl Project {
         let before = self.groups.len();
         self.groups.retain(|_, g| !g.members.is_empty());
         repairs += before - self.groups.len();
+        // A copy's source is another group that exists.
+        let group_ids: std::collections::BTreeSet<crate::GroupId> = self.groups.keys().copied().collect();
+        for (id, group) in self.groups.iter_mut() {
+            if group.source.is_some_and(|s| s == *id || !group_ids.contains(&s)) {
+                group.source = None;
+                repairs += 1;
+            }
+        }
         // Component overrides and imported properties must be finite.
         for e in self.elements.values_mut() {
             if let ElementKind::Component(c) = &mut e.kind {
@@ -641,20 +682,29 @@ impl Project {
             let before = r.holes.len();
             r.holes.retain(|h| h.len() >= 3 && finite_points(h));
             repairs += before - r.holes.len();
-            // Edge slopes: one per footprint edge, finite and not negative.
+            // Edge slopes and overhangs: one per footprint edge, finite and not negative.
             let n = r.footprint.len();
-            if r.edge_slopes.len() > n {
-                r.edge_slopes.truncate(n);
-                repairs += 1;
-            }
-            for s in &mut r.edge_slopes {
-                if s.is_some_and(|v| !(v.is_finite() && v >= 0.0)) {
-                    *s = None;
+            for values in [&mut r.edge_slopes, &mut r.edge_overhangs] {
+                if values.len() > n {
+                    values.truncate(n);
                     repairs += 1;
                 }
+                for s in values.iter_mut() {
+                    if s.is_some_and(|v| !(v.is_finite() && v >= 0.0)) {
+                        *s = None;
+                        repairs += 1;
+                    }
+                }
+                while values.last().is_some_and(Option::is_none) {
+                    values.pop();
+                }
             }
-            while r.edge_slopes.last().is_some_and(Option::is_none) {
-                r.edge_slopes.pop();
+        }
+        // Roof joins need another roof and no loop (the highest id on one lets go).
+        for id in self.broken_roof_joins() {
+            if let Some(ElementKind::Roof(r)) = self.elements.get_mut(&id).map(|e| &mut e.kind) {
+                r.join_to = None;
+                repairs += 1;
             }
         }
         // Arc walls, arc beams and arc strip footings: a bulge that is not a number makes
@@ -680,12 +730,59 @@ impl Project {
                 repairs += 1;
             }
         }
+        // Ties limited to faces: each face once, in order, none past the most a section
+        // has (a section's own count is geometry: `element_set` and `element_get` see it).
+        for e in self.elements.values_mut() {
+            if let ElementKind::Rebar(r) = &mut e.kind
+                && let crate::RebarLayout::Ties { faces, .. } = &mut r.layout
+                && !faces.is_empty()
+            {
+                let mut clean: Vec<u32> =
+                    faces.iter().copied().filter(|f| (*f as usize) < crate::RebarLayout::MAX_TIE_FACES).collect();
+                clean.sort_unstable();
+                clean.dedup();
+                if clean != *faces {
+                    *faces = clean;
+                    repairs += 1;
+                }
+            }
+        }
         // Bars by face out of range: spread around the section again.
         for e in self.elements.values_mut() {
             if let ElementKind::Rebar(r) = &mut e.kind
                 && (r.faces.len() > crate::FaceBars::MAX_FACES || r.faces.iter().any(|f| !f.is_valid()))
             {
                 r.faces.clear();
+                repairs += 1;
+            }
+        }
+        // A stagger out of range, or where it does not apply (only a column's
+        // vertical bars are staggered): none, keeping the splices.
+        let columns: std::collections::HashSet<crate::ElementId> =
+            self.elements.values().filter(|e| matches!(e.kind, ElementKind::Column(_))).map(|e| e.id).collect();
+        for e in self.elements.values_mut() {
+            if let ElementKind::Rebar(r) = &mut e.kind
+                && let Some(s) = &mut r.splice
+                && !s.stagger.is_none()
+                && s.lengths_are_valid()
+                && (!s.stagger_is_valid()
+                    || !columns.contains(&r.host)
+                    || !matches!(r.layout, crate::RebarLayout::Longitudinal { .. }))
+            {
+                s.stagger = crate::Stagger::None;
+                repairs += 1;
+            }
+        }
+        // An anchorage out of range, or where it does not apply (only a beam's
+        // longitudinal and side bars are anchored): none, keeping the set.
+        let beams: std::collections::HashSet<crate::ElementId> =
+            self.elements.values().filter(|e| matches!(e.kind, ElementKind::Beam(_))).map(|e| e.id).collect();
+        for e in self.elements.values_mut() {
+            if let ElementKind::Rebar(r) = &mut e.kind
+                && r.anchorage
+                    .is_some_and(|a| !a.is_valid() || !beams.contains(&r.host) || !crate::Anchorage::fits(&r.layout))
+            {
+                r.anchorage = None;
                 repairs += 1;
             }
         }
@@ -712,6 +809,31 @@ impl Project {
             let ElementKind::Wall(w) = &mut e.kind else { continue };
             repairs += w.curtain.repair(&is_component);
         }
+        // Wall profiles (see `crate::wall_profile`): only on straight walls that are not curtain
+        // walls; a bad one goes, one too far past the wall's ends is cut; a wall with a profile keeps
+        // it and lets go of a roof its top was attached to.
+        let curtain_types: std::collections::BTreeSet<crate::ElementTypeId> =
+            self.types.values().filter(|t| t.curtain().is_some()).map(|t| t.id).collect();
+        for e in self.elements.values_mut() {
+            let curtain = curtain_types.contains(&e.type_id);
+            let ElementKind::Wall(w) = &mut e.kind else { continue };
+            let length = w.length();
+            let Some(profile) = &mut w.profile else { continue };
+            let kept = if curtain || w.bulge != 0.0 { None } else { profile.repair(length) };
+            match kept {
+                Some(n) => repairs += n,
+                None => {
+                    w.profile = None;
+                    repairs += 1;
+                    continue;
+                }
+            }
+            if w.attach_top.take().is_some() {
+                repairs += 1;
+            }
+        }
+        // Slanted walls: an angle past the limit is reset; a wall that cannot lean stands upright.
+        repairs += self.repair_wall_slants();
         // Systems: circuits fed by a missing board lose it, voltages are positive;
         // elements drop references to missing systems (a pipe keeps one system).
         for system in self.systems.values_mut() {
@@ -821,6 +943,17 @@ impl Project {
                     types.retain(|t| type_ids.contains(t));
                     repairs += before - types.len();
                 }
+                // A camera with a value that is not a number starts over; such a home is dropped.
+                ViewKind::ThreeD { camera, home, .. } => {
+                    if !camera.is_finite() {
+                        *camera = crate::CameraState { projection: camera.projection, ..Default::default() };
+                        repairs += 1;
+                    }
+                    if home.is_some_and(|h| !h.is_finite()) {
+                        *home = None;
+                        repairs += 1;
+                    }
+                }
                 _ => {}
             }
             if let Some(u) = view.kind.underlay_mut() {
@@ -838,6 +971,12 @@ impl Project {
                     repairs += 1;
                 }
             }
+            // Shading: only on views that take a sun, its values in range.
+            if !view.kind.takes_sun() && !view.shading.is_default() {
+                view.shading = Default::default();
+                repairs += 1;
+            }
+            repairs += view.shading.repair();
             // Render settings: only on views that take them, their values in range.
             if view.render.is_some() && !view.kind.takes_render() {
                 view.render = None;
@@ -852,6 +991,7 @@ impl Project {
             }
         }
 
+        repairs += self.repair_interior();
         repairs += self.repair_callouts();
 
         // View graphics: filters, templates and the elements they refer to.
@@ -865,13 +1005,19 @@ impl Project {
         for t in self.templates.values_mut() {
             repairs += t.repair(&self.filters, &self.phase_filters, &levels);
         }
+        repairs += crate::tag::repair_tag_types(&mut self.types);
+        let elevations = self.elevation_ids();
+        let level_ids: std::collections::BTreeSet<_> = self.levels.iter().map(|l| l.id).collect();
         let elements = &self.elements;
         let exists = |id: crate::ElementId| elements.contains_key(&id);
+        let marked: std::collections::BTreeSet<ViewId> =
+            self.views.values().filter(|v| v.mark_category().is_some()).map(|v| v.id).collect();
         for view in self.views.values_mut() {
             repairs += view.graphics.repair(&self.filters, Some(&exists));
-            let tags = view.tag_offsets.len();
-            view.tag_offsets.retain(|id, o| exists(*id) && o.is_finite() && o.length() < 1e4);
-            repairs += tags - view.tag_offsets.len();
+            repairs += view.graphics.repair_hidden_marks(&|id| marked.contains(&id));
+            repairs += crate::tag::repair_view_tags(view, elements, &self.types);
+            repairs += crate::view_mark::repair_view_marks(view, &elevations, &self.types);
+            repairs += crate::level_head::repair_view_level_heads(view, &level_ids);
             match view.template.map(|t| self.templates.get(&t)) {
                 Some(None) => {
                     view.template = None;
@@ -1122,6 +1268,47 @@ mod tests {
     use glam::DVec2;
 
     #[test]
+    fn group_sources_that_are_gone_or_themselves_are_dropped() {
+        let mut p = Project::from_template();
+        let level = p.levels[0].id;
+        let type_id = p.default_type(Category::Wall).unwrap();
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            let id = ElementId(p.alloc_id());
+            let e = Element {
+                id,
+                level,
+                type_id,
+                mark: String::new(),
+                comments: String::new(),
+                kind: ElementKind::Wall(Wall::default()),
+                uid: Default::default(),
+                phase_created: Default::default(),
+                phase_demolished: None,
+                design_option: None,
+                paints: Vec::new(),
+                plugin_data: Default::default(),
+            };
+            p.elements.insert(id, e);
+            ids.push(id);
+        }
+        assert_eq!(p.repair(), 0);
+        let (a, b) = (crate::GroupId(p.alloc_id()), crate::GroupId(p.alloc_id()));
+        let mut first = crate::Group::new("A".into(), [ids[0]].into_iter().collect());
+        first.source = Some(a);
+        let mut second = crate::Group::new("B".into(), [ids[1]].into_iter().collect());
+        second.source = Some(crate::GroupId(u64::MAX));
+        p.groups.insert(a, first);
+        p.groups.insert(b, second);
+        assert_eq!(p.repair(), 2);
+        assert!(p.groups.values().all(|g| g.source.is_none()));
+        // A source that exists stays.
+        p.groups.get_mut(&b).unwrap().source = Some(a);
+        assert_eq!(p.repair(), 0);
+        assert_eq!(p.groups[&b].source, Some(a));
+    }
+
+    #[test]
     fn project_fields_drop_empty_and_repeated_names() {
         let mut p = Project::from_template();
         p.info.fields = vec![
@@ -1231,6 +1418,7 @@ mod tests {
                     phase_demolished: None,
                     design_option: None,
                     paints: Vec::new(),
+                    plugin_data: Default::default(),
                 },
             );
             id
@@ -1301,6 +1489,7 @@ mod tests {
                     phase_demolished: None,
                     design_option: None,
                     paints: Vec::new(),
+                    plugin_data: Default::default(),
                 },
             );
             id
@@ -1349,6 +1538,7 @@ mod tests {
                 phase_demolished: None,
                 design_option: None,
                 paints: Vec::new(),
+                plugin_data: Default::default(),
             };
             p.elements.insert(id, e);
             ids.push(id);
@@ -1384,6 +1574,7 @@ mod tests {
                 phase_demolished: None,
                 design_option: None,
                 paints: Vec::new(),
+                plugin_data: Default::default(),
             };
             p.elements.insert(id, e);
             id
@@ -1396,11 +1587,7 @@ mod tests {
             ids.push(add(&mut p, beam_t, ElementKind::Beam(beam)));
         }
         let mut bars = Vec::new();
-        for splice in [
-            Splice { max_length: 12.0, lap: 0.5 },
-            Splice { max_length: f64::NAN, lap: 0.5 },
-            Splice { max_length: 2.0, lap: 1.5 },
-        ] {
+        for splice in [Splice::new(12.0, 0.5), Splice::new(f64::NAN, 0.5), Splice::new(2.0, 1.5)] {
             let layout = RebarLayout::Sides { count: 1, spacing: 0.0 };
             let rebar = Rebar { splice: Some(splice), ..Rebar::new(ids[0], layout, 0.025) };
             bars.push(add(&mut p, bar_t, ElementKind::Rebar(rebar)));
@@ -1448,6 +1635,7 @@ mod tests {
                 phase_demolished: None,
                 design_option: None,
                 paints: Vec::new(),
+                plugin_data: Default::default(),
             };
             p.elements.insert(id, e);
             ids.push(id);
@@ -1467,7 +1655,8 @@ mod tests {
         assert_eq!(p.repair(), 0);
     }
 
-    /// Crafted roof edge slopes: more than edges, a NaN and a negative one.
+    /// Crafted roof edge slopes and overhangs: more than edges, a NaN (or
+    /// infinity) and a negative one.
     #[test]
     fn roof_edge_slopes_are_repaired() {
         let mut p = Project::from_template();
@@ -1476,6 +1665,7 @@ mod tests {
         let square = vec![DVec2::ZERO, DVec2::X, DVec2::ONE, DVec2::Y];
         let mut roof = crate::Roof::new(square, 3.0, 0.0, crate::RoofShape::Hip { slope: 0.5 });
         roof.edge_slopes = vec![Some(f64::NAN), Some(0.8), Some(-1.0), None, Some(0.3)];
+        roof.edge_overhangs = vec![Some(0.3), Some(f64::INFINITY), Some(0.0), Some(-0.2), None, Some(1.0)];
         let id = ElementId(p.alloc_id());
         let e = Element {
             id,
@@ -1489,11 +1679,77 @@ mod tests {
             phase_demolished: None,
             design_option: None,
             paints: Vec::new(),
+            plugin_data: Default::default(),
         };
         p.elements.insert(id, e);
-        assert_eq!(p.repair(), 3, "one too many, a NaN, a negative slope");
+        assert_eq!(p.repair(), 6, "slopes: one too many, a NaN, a negative; overhangs: too many, inf, negative");
         let Some(ElementKind::Roof(r)) = p.element(id).map(|e| &e.kind) else { panic!("the roof stays") };
         assert_eq!(r.edge_slopes, vec![None, Some(0.8)]);
+        assert_eq!(r.edge_overhangs, vec![Some(0.3), None, Some(0.0)]);
+        assert_eq!(p.repair(), 0);
+    }
+
+    /// Crafted roof joins: to a missing element, to itself, to a wall, and
+    /// three roofs joined round a loop (the highest id lets go); a chain
+    /// and a roof joined to a free one stay.
+    #[test]
+    fn roof_joins_are_repaired() {
+        let mut p = Project::from_template();
+        let level = p.levels[0].id;
+        let roof_t = p.default_type(Category::Roof).unwrap();
+        let wall_t = p.default_type(Category::Wall).unwrap();
+        let add = |p: &mut Project, kind: ElementKind, type_id| {
+            let id = ElementId(p.alloc_id());
+            let e = Element {
+                id,
+                level,
+                type_id,
+                mark: String::new(),
+                comments: String::new(),
+                kind,
+                uid: Default::default(),
+                phase_created: Default::default(),
+                phase_demolished: None,
+                design_option: None,
+                paints: Vec::new(),
+                plugin_data: Default::default(),
+            };
+            p.elements.insert(id, e);
+            id
+        };
+        let square = vec![DVec2::ZERO, DVec2::X, DVec2::ONE, DVec2::Y];
+        let roof = |to: Option<ElementId>| {
+            let mut r = crate::Roof::new(square.clone(), 3.0, 0.0, crate::RoofShape::Hip { slope: 0.5 });
+            r.join_to = to;
+            ElementKind::Roof(r)
+        };
+        let wall = add(&mut p, ElementKind::Wall(crate::Wall::default()), wall_t);
+        let free = add(&mut p, roof(None), roof_t);
+        let joined = add(&mut p, roof(Some(free)), roof_t);
+        let chained = add(&mut p, roof(Some(joined)), roof_t);
+        let dangling = add(&mut p, roof(Some(ElementId(9_999_999))), roof_t);
+        let itself = add(&mut p, roof(None), roof_t);
+        if let Some(ElementKind::Roof(r)) = p.elements.get_mut(&itself).map(|e| &mut e.kind) {
+            r.join_to = Some(itself);
+        }
+        let on_wall = add(&mut p, roof(Some(wall)), roof_t);
+        // a → b → c → a.
+        let (a, b, c) = (ElementId(p.alloc_id()), ElementId(p.alloc_id()), ElementId(p.alloc_id()));
+        for (id, to) in [(a, b), (b, c), (c, a)] {
+            let added = add(&mut p, roof(Some(to)), roof_t);
+            let mut e = p.elements.remove(&added).unwrap();
+            e.id = id;
+            p.elements.insert(id, e);
+        }
+        assert!(p.roof_join_loops(a, c) && !p.roof_join_loops(chained, free));
+        assert_eq!(p.broken_roof_joins(), vec![dangling, itself, on_wall, c]);
+        assert_eq!(p.repair(), 4);
+        let to = |p: &Project, id| p.roof_join_target(id);
+        assert_eq!((to(&p, joined), to(&p, chained)), (Some(free), Some(joined)));
+        assert_eq!((to(&p, dangling), to(&p, itself), to(&p, on_wall)), (None, None, None));
+        assert_eq!((to(&p, a), to(&p, b), to(&p, c)), (Some(b), Some(c), None));
+        assert_eq!(p.roof_join_chain(chained), vec![joined, free]);
+        assert_eq!(p.roof_join_group(free), [free, joined, chained].into_iter().collect());
         assert_eq!(p.repair(), 0);
     }
 
@@ -1520,6 +1776,7 @@ mod tests {
                 phase_demolished: None,
                 design_option: None,
                 paints: Vec::new(),
+                plugin_data: Default::default(),
             };
             p.elements.insert(id, e);
             id
@@ -1592,6 +1849,7 @@ mod tests {
                     phase_demolished: None,
                     design_option: None,
                     paints: Vec::new(),
+                    plugin_data: Default::default(),
                 },
             );
         }

@@ -15,9 +15,12 @@
 
 mod defaults;
 pub mod dimensions;
+pub mod draco;
 mod error;
 pub mod extension;
+pub mod files;
 pub mod gltf;
+pub mod gltf_export;
 pub mod graph;
 pub mod i18n;
 pub mod import_material;
@@ -26,6 +29,8 @@ pub mod osm;
 pub mod reference;
 mod refs;
 mod registry;
+#[cfg(feature = "rvt")]
+pub mod rvt;
 pub mod script;
 mod session;
 pub mod skp;
@@ -74,12 +79,14 @@ pub fn element_params_patch(old: &cc_core::ElementKind, new: &cc_core::ElementKi
     commands::clearing_patch(&element_params(old), &element_params(new), &check)
 }
 
+pub use commands::mep::joined_offset_except;
 pub use defaults::{
     conduit_offset, default_roof_base, default_top, default_wall_face, device_height, drain_slope, next_number,
     pipe_offset, tray_offset, walls_loop, walls_loop_at,
 };
 pub use error::{EngineError, ErrorCode, Result};
-pub use extension::Extension;
+pub use extension::{Event, EventKind, Extension, JobInfo, ModelChange, Outcome};
+pub use files::{FileAccess, Grants, PluginScope, ScopeEdits};
 pub use refs::{Ref, category_name};
-pub use registry::{Command, CommandInfo, CommandKind, catalog, command_kind, describe};
-pub use session::{Session, new_project, new_project_with};
+pub use registry::{Command, CommandInfo, CommandKind, catalog, checks_paths, command_kind, describe};
+pub use session::{Job, Session, new_project, new_project_with};

@@ -1,8 +1,16 @@
 use crate::polygon::line_intersect;
 use crate::{Face, Solid};
 use cc_core::arc::{ARC_STEP, Arc, segments};
+use cc_core::layer_extent::Extent;
+use cc_core::wall_profile::Chains;
+use cc_core::wall_spline::WallPath;
 use cc_core::{Category, ElementId};
 use glam::{DVec2, DVec3};
+use std::sync::Arc as Shared;
+
+#[path = "wall_layers.rs"]
+mod layers;
+pub use layers::{Band, Lin};
 
 /// A rectangular hole through a wall, in wall-local coordinates.
 #[derive(Debug, Clone, PartialEq)]
@@ -72,7 +80,10 @@ impl Column {
 /// from its start, and `v`, the distance to its left. A straight wall's
 /// frame is `origin`, `dir` and `normal`; an arc wall's centerline is `arc`
 /// (`dir` and `normal` are then its frame at the start), and its faces and
-/// layer boundaries are concentric arcs.
+/// layer boundaries are concentric arcs; a spline wall's centerline is
+/// `spline`, a flattened curve (see [`cc_core::wall_spline`]: `u` runs
+/// along its chords), and its faces and layer boundaries are the polylines
+/// through the offsets of its stations.
 #[derive(Debug, Clone)]
 pub struct WallGeom {
     pub element: ElementId,
@@ -89,6 +100,13 @@ pub struct WallGeom {
     pub end_ext: (f64, f64),
     pub start_joined: bool,
     pub end_joined: bool,
+    /// Where three or more walls meet at a point and no pair runs through,
+    /// the polygon between their mitered ends that this wall's end carries
+    /// past its cut: wall-local `(u, v)` points in outline order (from the
+    /// left face's corner to the right face's at the start, the other way
+    /// at the end; both corners left out). Usually empty.
+    pub start_tip: Vec<DVec2>,
+    pub end_tip: Vec<DVec2>,
     pub openings: Vec<Opening>,
     /// Recesses in its faces (niches), apart from each other and from the openings.
     pub recesses: Vec<Recess>,
@@ -109,12 +127,32 @@ pub struct WallGeom {
     pub layer_gaps: Vec<LayerGap>,
     /// The body centerline of an arc wall.
     pub arc: Option<Arc>,
-    /// A top that follows what the wall is attached to: segments
-    /// `(u0, u1, z0, z1)` along the centerline, the top running straight
-    /// from `z0` to `z1` (empty: the flat `top_z`).
+    /// The body centerline of a spline wall, flattened.
+    pub spline: Option<Shared<WallPath>>,
+    /// A top that follows what the wall is attached to, or its elevation
+    /// profile's top chain: segments `(u0, u1, z0, z1)` along the
+    /// centerline, the top running straight from `z0` to `z1` (empty: the
+    /// flat `top_z`).
     pub top_profile: Vec<(f64, f64, f64, f64)>,
+    /// The bottom chain of an elevation profile, segments like
+    /// `top_profile` (empty: the flat `base_z`).
+    pub bottom_profile: Vec<(f64, f64, f64, f64)>,
+    /// The wall's elevation profile (see [`cc_core::wall_profile`]) in
+    /// absolute elevations: its body lies between the chains, from where
+    /// they start to where they end along the centerline. `base_z` stays the
+    /// wall's nominal base and `top_z` is the highest point of the top.
+    pub profile: Option<Chains>,
     /// The panels and mullions of a curtain wall (its body instead of layers).
     pub curtain: Option<crate::curtain::CurtainGeom>,
+    /// Each layer's own vertical extent (see [`cc_core::layer_extent`]), in
+    /// the order of `layers`; empty when every layer spans the whole wall.
+    /// With them the body is stepped across the wall ([`Self::bands`]).
+    pub layer_extents: Vec<Extent>,
+    /// A slanted wall's lean (see [`cc_core::wall_slant`]): how far its body
+    /// moves along `normal` per meter above `base_z` (`tan` of the angle; 0
+    /// upright). Everything else here describes the upright wall, which
+    /// [`Self::to_solid`] shears; plans cut it where [`Self::at_height`] puts it.
+    pub slant: f64,
 }
 
 /// Where the core of a wall met in a T runs through the outer layers of the
@@ -147,17 +185,24 @@ impl LayerGap {
 }
 
 /// How one end of a wall is cut by a neighbor.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct EndJoin {
     /// Distance along the ray (pointing into this wall) of the ray-left and ray-right faces.
     pub ray_left: f64,
     pub ray_right: f64,
     /// For a T-join, the wall whose face this end meets.
     pub host: Option<usize>,
+    /// At a junction of three or more ends with no pair running through
+    /// (see [`junction`]): every end there is mitered against its neighbours.
+    pub junction: bool,
+    /// The polygon left between the mitered ends of such a junction, which
+    /// this end carries past its cut: plan points from its ray-left face's
+    /// corner to its ray-right face's (both left out), counter-clockwise.
+    pub tip: Vec<DVec2>,
 }
 
 /// Minimal wall description used while resolving joins.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct WallLine {
     pub start: DVec2,
     pub end: DVec2,
@@ -171,10 +216,13 @@ pub(crate) struct WallLine {
     /// meet where these coincide, even when the body centerlines, shifted
     /// across by the location line, do not.
     pub drawn: [DVec2; 2],
+    /// The flattened centerline of a spline wall (`start` and `end` are its
+    /// ends, and there is no bulge).
+    pub path: Option<Shared<WallPath>>,
 }
 
 /// A wall face (or any line parallel to a wall's centerline) in plan.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum Curve {
     /// Through `p` along the unit direction `d`.
     Line {
@@ -185,18 +233,64 @@ enum Curve {
         c: DVec2,
         r: f64,
     },
+    /// The chords of a spline wall's face around where walls meet.
+    Poly(Vec<DVec2>),
+}
+
+/// Where the segment `a`–`b` crosses the segment `c`–`d`.
+fn chords_cross(a: DVec2, b: DVec2, c: DVec2, d: DVec2) -> Option<DVec2> {
+    let (e, f) = (b - a, d - c);
+    let den = e.perp_dot(f);
+    if den.abs() < 1e-15 {
+        return None;
+    }
+    let w = c - a;
+    let (t, s) = (w.perp_dot(f) / den, w.perp_dot(e) / den);
+    let on = |x: f64| (-1e-9..=1.0 + 1e-9).contains(&x);
+    (on(t) && on(s)).then(|| a + e * t)
 }
 
 /// Where two curves cross: the crossing nearest `near`.
-fn meet(a: Curve, b: Curve, near: DVec2) -> Option<DVec2> {
+fn meet(a: &Curve, b: &Curve, near: DVec2) -> Option<DVec2> {
     let nearest = |pts: [DVec2; 2]| {
         pts.into_iter().filter(|p| p.is_finite()).min_by(|x, y| x.distance(near).total_cmp(&y.distance(near)))
     };
+    // The nearest of the crossings of every chord of a polyline.
+    let nearest_of = |found: &mut dyn Iterator<Item = DVec2>| {
+        found.filter(|p| p.is_finite()).min_by(|x, y| x.distance(near).total_cmp(&y.distance(near)))
+    };
     match (a, b) {
+        (Curve::Poly(pts), Curve::Line { p, d }) | (Curve::Line { p, d }, Curve::Poly(pts)) => {
+            nearest_of(&mut pts.windows(2).filter_map(|w| {
+                let e = w[1] - w[0];
+                let s = line_intersect(w[0], e, *p, *d)?;
+                (-1e-9..=1.0 + 1e-9).contains(&s).then(|| w[0] + e * s)
+            }))
+        }
+        (Curve::Poly(pts), Curve::Circle { c, r }) | (Curve::Circle { c, r }, Curve::Poly(pts)) => {
+            nearest_of(&mut pts.windows(2).flat_map(|w| {
+                // |w0 + s e - c|² = r².
+                let e = w[1] - w[0];
+                let (len2, q) = (e.length_squared(), w[0] - *c);
+                let (half_b, k) = (e.dot(q), q.length_squared() - r * r);
+                let disc = half_b * half_b - len2 * k;
+                let roots = if len2 > 1e-24 && disc >= 0.0 {
+                    let s = disc.sqrt();
+                    [(-half_b - s) / len2, (-half_b + s) / len2]
+                } else {
+                    [f64::NAN; 2]
+                };
+                roots.into_iter().filter(|s| (-1e-9..=1.0 + 1e-9).contains(s)).map(move |s| w[0] + e * s)
+            }))
+        }
+        (Curve::Poly(x), Curve::Poly(y)) => nearest_of(
+            &mut x.windows(2).flat_map(|w| y.windows(2).filter_map(|v| chords_cross(w[0], w[1], v[0], v[1]))),
+        ),
         (Curve::Line { p: p1, d: d1 }, Curve::Line { p: p2, d: d2 }) => {
-            line_intersect(p1, d1, p2, d2).map(|t| p1 + d1 * t).filter(|p| p.is_finite())
+            line_intersect(*p1, *d1, *p2, *d2).map(|t| *p1 + *d1 * t).filter(|p| p.is_finite())
         }
         (Curve::Line { p, d }, Curve::Circle { c, r }) | (Curve::Circle { c, r }, Curve::Line { p, d }) => {
+            let (p, d, c, r) = (*p, *d, *c, *r);
             // |p + t d - c|² = r² with |d| = 1.
             let w = p - c;
             let b = d.dot(w);
@@ -208,6 +302,7 @@ fn meet(a: Curve, b: Curve, near: DVec2) -> Option<DVec2> {
             nearest([p + d * (-b - s), p + d * (-b + s)])
         }
         (Curve::Circle { c: c1, r: r1 }, Curve::Circle { c: c2, r: r2 }) => {
+            let (c1, r1, c2, r2) = (*c1, *r1, *c2, *r2);
             let d = c2 - c1;
             let dist = d.length();
             if dist < 1e-9 {
@@ -228,7 +323,15 @@ fn meet(a: Curve, b: Curve, near: DVec2) -> Option<DVec2> {
 impl WallLine {
     /// The centerline arc, when the wall bulges and both faces keep a positive radius.
     pub(crate) fn arc(&self) -> Option<Arc> {
+        if self.path.is_some() {
+            return None;
+        }
         Arc::from_bulge(self.start, self.end, self.bulge).filter(|a| a.radius - self.half > 1e-3)
+    }
+
+    /// Whether the centerline is an arc or a spline.
+    fn is_curved(&self) -> bool {
+        self.path.is_some() || self.arc().is_some()
     }
 
     fn chord_dir(&self) -> DVec2 {
@@ -236,11 +339,18 @@ impl WallLine {
     }
 
     fn length(&self) -> f64 {
+        if let Some(path) = &self.path {
+            return path.length();
+        }
         self.arc().map_or(self.start.distance(self.end), |a| a.length())
     }
 
-    /// The end point and the unit direction into the wall there.
+    /// The end point and the unit direction into the wall there (a spline
+    /// wall's direction at its end).
     fn end_ray(&self, at_start: bool) -> (DVec2, DVec2) {
+        if let Some(path) = &self.path {
+            return if at_start { (self.start, path.tangent(0.0)) } else { (self.end, -path.tangent(path.length())) };
+        }
         match (self.arc(), at_start) {
             (Some(a), true) => (self.start, a.tangent(0.0)),
             (Some(a), false) => (self.end, -a.tangent(a.length())),
@@ -251,6 +361,9 @@ impl WallLine {
 
     /// `(u, v)` of `p`: along the centerline from the start and to its left.
     fn locate(&self, p: DVec2) -> (f64, f64) {
+        if let Some(path) = &self.path {
+            return path.locate(p);
+        }
         match self.arc() {
             Some(a) => a.locate(p),
             None => {
@@ -261,11 +374,20 @@ impl WallLine {
     }
 
     fn tangent_at(&self, u: f64) -> DVec2 {
+        if let Some(path) = &self.path {
+            return path.tangent(u);
+        }
         self.arc().map_or(self.chord_dir(), |a| a.tangent(u))
     }
 
-    /// The curve `v` to the left of the centerline.
-    fn face(&self, v: f64) -> Curve {
+    /// The curve `v` to the left of the centerline (of a spline wall, its
+    /// chords around `near`, carried on straight past an end of the wall).
+    fn face(&self, v: f64, near: DVec2) -> Curve {
+        if let Some(path) = &self.path {
+            // As far as any join reaches, and more.
+            let reach = FACE_REACH.max(40.0 * self.half);
+            return Curve::Poly(path.face_near(v, path.locate(near).0, reach, reach));
+        }
         match self.arc() {
             Some(a) => Curve::Circle { c: a.center, r: a.radius_at(v) },
             None => {
@@ -290,6 +412,9 @@ impl WallLine {
 
 const JOIN_TOL: f64 = 0.01;
 
+/// How far along a spline wall from where walls meet its face is looked at, meters.
+const FACE_REACH: f64 = 5.0;
+
 /// How far short of another wall's face an end may stop and still join it.
 const GAP_TOL: f64 = 0.05;
 
@@ -301,12 +426,12 @@ fn face_depth(
     a: &WallLine,
     at_start: bool,
     va: f64,
-    face: Curve,
+    face: &Curve,
     fallback: (DVec2, DVec2),
     p: DVec2,
     da: DVec2,
 ) -> Option<f64> {
-    if let Some(x) = meet(a.face(va), face, p) {
+    if let Some(x) = meet(&a.face(va, p), face, p) {
         return Some(a.depth(at_start, x));
     }
     // The face of `a` along its tangent at the end, measured along the ray.
@@ -317,8 +442,8 @@ fn face_depth(
 /// The end of `walls[me]` (`at_start` selects it) meeting the face of
 /// `walls[host]`: a T-join cut along that face.
 fn t_join(walls: &[WallLine], me: usize, at_start: bool, host: usize) -> Option<EndJoin> {
-    let a = walls[me];
-    let b = walls[host];
+    let a = walls.get(me)?;
+    let b = walls.get(host)?;
     let (p, da) = a.end_ray(at_start);
     let max_ext = 10.0 * a.half.max(0.05);
     let clamp = |t: f64| t.clamp(-max_ext, max_ext);
@@ -327,12 +452,12 @@ fn t_join(walls: &[WallLine], me: usize, at_start: bool, host: usize) -> Option<
     let nb = db.perp();
     // The face on the side this wall comes from.
     let side = if da.dot(nb) >= 0.0 { 1.0 } else { -1.0 };
-    let face = b.face(side * b.half);
+    let face = b.face(side * b.half, p);
     let fallback = (b.locate_point(ub, side * b.half), db);
     let (vl, vr) = a.ray_faces(at_start);
-    let left = face_depth(&a, at_start, vl, face, fallback, p, da)?;
-    let right = face_depth(&a, at_start, vr, face, fallback, p, da)?;
-    Some(EndJoin { ray_left: clamp(left), ray_right: clamp(right), host: Some(host) })
+    let left = face_depth(a, at_start, vl, &face, fallback, p, da)?;
+    let right = face_depth(a, at_start, vr, &face, fallback, p, da)?;
+    Some(EndJoin { ray_left: clamp(left), ray_right: clamp(right), host: Some(host), ..Default::default() })
 }
 
 /// Layer cleanup at a T: the end of `walls[me]` (core faces at offsets
@@ -347,8 +472,8 @@ pub(crate) fn core_through(
     core: (f64, f64),
     host_core: (f64, f64),
 ) -> Option<((f64, f64), LayerGap)> {
-    let a = *walls.get(me)?;
-    let b = *walls.get(host)?;
+    let a = walls.get(me)?;
+    let b = walls.get(host)?;
     let (p, da) = a.end_ray(at_start);
     let max_ext = 10.0 * a.half.max(0.05);
     let (ub, _) = b.locate(p);
@@ -361,7 +486,7 @@ pub(crate) fn core_through(
     }
     let depth = |va: f64, vb: f64| {
         let fallback = (b.locate_point(ub, vb), db);
-        face_depth(&a, at_start, va, b.face(vb), fallback, p, da).filter(|d| d.abs() <= max_ext)
+        face_depth(a, at_start, va, &b.face(vb, p), fallback, p, da).filter(|d| d.abs() <= max_ext)
     };
     let (core_l, core_r) = (depth(core.0, v_core)?, depth(core.1, v_core)?);
     let (face_l, face_r) = (depth(core.0, v_face)?, depth(core.1, v_face)?);
@@ -385,6 +510,9 @@ pub(crate) fn core_through(
 impl WallLine {
     /// The point `u` along the centerline and `v` to its left.
     fn locate_point(&self, u: f64, v: f64) -> DVec2 {
+        if let Some(path) = &self.path {
+            return path.at(u, v);
+        }
         match self.arc() {
             Some(a) => a.at(u, v),
             None => {
@@ -399,7 +527,7 @@ impl WallLine {
 /// wall `host`, parallel to it and within its faces: the span `(u0, u1)`
 /// along the host it takes up.
 pub(crate) fn embedded_in(wall: &WallLine, host: &WallLine) -> Option<(f64, f64)> {
-    if wall.arc().is_some() || host.arc().is_some() || wall.chord_dir().perp_dot(host.chord_dir()).abs() > 1e-6 {
+    if wall.is_curved() || host.is_curved() || wall.chord_dir().perp_dot(host.chord_dir()).abs() > 1e-6 {
         return None;
     }
     let (a, b) = (host.locate(wall.start), host.locate(wall.end));
@@ -409,18 +537,104 @@ pub(crate) fn embedded_in(wall: &WallLine, host: &WallLine) -> Option<(f64, f64)
     (inside && hi - lo > tol).then_some((lo, hi))
 }
 
+/// Distance into wall `a` (its end selected by the flag) where its
+/// ray-left face (`left`) or its ray-right face meets the facing face of
+/// wall `b` at an L: this wall's ray-left face with `b`'s ray-right face,
+/// and the other way round.
+fn miter_depth(
+    walls: &[WallLine],
+    (a, a_start): (usize, bool),
+    (b, b_start): (usize, bool),
+    left: bool,
+) -> Option<f64> {
+    let (wa, wb) = (walls.get(a)?, walls.get(b)?);
+    let (p, da) = wa.end_ray(a_start);
+    // The neighbor's body end: away from `p` when the location lines are off center.
+    let (pb, db) = wb.end_ray(b_start);
+    let nb = db.perp();
+    let (vl, vr) = wa.ray_faces(a_start);
+    let (bl, br) = wb.ray_faces(b_start);
+    if left {
+        face_depth(wa, a_start, vl, &wb.face(br, p), (pb - nb * wb.half, db), p, da)
+    } else {
+        face_depth(wa, a_start, vr, &wb.face(bl, p), (pb + nb * wb.half, db), p, da)
+    }
+}
+
+/// The least angle between neighbouring walls at a junction for their
+/// faces to be mitered, radians.
+const MIN_JUNCTION_ANGLE: f64 = 0.01;
+
+/// Three or more ends meeting at one point with no pair running through:
+/// around the point, each end's ray-left face is mitered against the
+/// ray-right face of the next end counter-clockwise (as at an L-join), so
+/// the walls meet face to face. Those corners bound a convex polygon in the
+/// middle that no wall covers; the thickest wall (the first of them in
+/// `walls`) carries it as the tip of its end, so the walls fill the joint
+/// with no overlap and no gap. `None` (every end square) when two walls run
+/// along each other or the corners do not make such a polygon.
+fn junction(walls: &[WallLine], me: usize, at_start: bool, ends: &[(usize, DVec2, bool)]) -> Option<EndJoin> {
+    let mut around: Vec<(usize, bool, f64)> = Vec::with_capacity(ends.len() + 1);
+    for (i, s) in std::iter::once((me, at_start)).chain(ends.iter().map(|&(i, _, s)| (i, s))) {
+        let d = walls.get(i)?.end_ray(s).1;
+        around.push((i, s, d.y.atan2(d.x)));
+    }
+    around.sort_by(|x, y| x.2.total_cmp(&y.2).then(x.0.cmp(&y.0)));
+    let n = around.len();
+    // corners[k]: where the ray-left face of around[k] meets the ray-right face of around[k + 1].
+    let mut corners = Vec::with_capacity(n);
+    let mut depths = vec![(0.0, 0.0); n];
+    for k in 0..n {
+        let (a, a_start, angle) = around[k];
+        let (b, b_start, next) = around[(k + 1) % n];
+        let gap = if k + 1 == n { next + std::f64::consts::TAU - angle } else { next - angle };
+        // (A NaN angle fails here too.)
+        if !(gap > MIN_JUNCTION_ANGLE && gap < std::f64::consts::TAU - MIN_JUNCTION_ANGLE) {
+            return None;
+        }
+        let (wa, wb) = (walls.get(a)?, walls.get(b)?);
+        let left = miter_depth(walls, (a, a_start), (b, b_start), true)?;
+        let right = miter_depth(walls, (b, b_start), (a, a_start), false)?;
+        let reach = |w: &WallLine, d: f64| d.is_finite() && d.abs() <= 10.0 * w.half.max(0.05);
+        if !reach(wa, left) || !reach(wb, right) {
+            return None;
+        }
+        depths[k].0 = left;
+        depths[(k + 1) % n].1 = right;
+        let u = if a_start { left } else { wa.length() - left };
+        corners.push(wa.locate_point(u, wa.ray_faces(a_start).0));
+    }
+    // The polygon between the cuts: convex and counter-clockwise, or the walls do not meet cleanly.
+    let turns = (0..n).all(|k| {
+        let (p, q, r) = (corners[k], corners[(k + 1) % n], corners[(k + 2) % n]);
+        (q - p).perp_dot(r - q) >= -1e-9
+    });
+    let area = crate::polygon::signed_area(&corners);
+    if !turns || area < -1e-9 {
+        return None;
+    }
+    let k = around.iter().position(|&(i, s, _)| i == me && s == at_start)?;
+    let half = |x: usize| around.get(x).and_then(|t| walls.get(t.0)).map_or(0.0, |w| w.half);
+    let index = |x: usize| around.get(x).map_or(usize::MAX, |t| t.0);
+    let primary = (0..n).max_by(|&x, &y| half(x).total_cmp(&half(y)).then(index(y).cmp(&index(x))))?;
+    // Its tip: the other corners of the polygon, in order around the point.
+    let tip = if k == primary && area > 1e-9 { (1..n - 1).map(|t| corners[(k + t) % n]).collect() } else { Vec::new() };
+    let (ray_left, ray_right) = depths[k];
+    Some(EndJoin { ray_left, ray_right, host: None, junction: true, tip })
+}
+
 /// Resolve the join at one end of `walls[me]` (`at_start` selects the end).
 /// Faces of arc walls are their true circles; where two faces do not cross
 /// the end is cut along the tangent of the arc at the end instead.
 pub(crate) fn resolve_join(walls: &[WallLine], me: usize, at_start: bool) -> Option<EndJoin> {
-    let a = walls[me];
+    let a = walls.get(me)?;
     if !(if at_start { a.join_start } else { a.join_end }) {
         return None;
     }
     let (p, da) = a.end_ray(at_start);
     let max_ext = 10.0 * a.half.max(0.05);
     let clamp = |t: f64| t.clamp(-max_ext, max_ext);
-    let square = || Some(EndJoin { ray_left: 0.0, ray_right: 0.0, host: None });
+    let square = || Some(EndJoin::default());
 
     // Other wall ends at the same drawn point (that allow joining), as rays into each wall.
     let q = a.drawn[if at_start { 0 } else { 1 }];
@@ -442,20 +656,14 @@ pub(crate) fn resolve_join(walls: &[WallLine], me: usize, at_start: bool) -> Opt
     // L-join: exactly one other wall ends here.
     if ends.len() == 1 {
         let (bi, db, b_start) = ends[0];
-        let b = walls[bi];
+        let b = walls.get(bi)?;
         if da.perp_dot(db).abs() < 1e-6 {
             // Collinear (or tangent): a seamless butt when the thicknesses match.
             return if (a.half - b.half).abs() < 1e-4 && da.dot(db) < 0.0 { square() } else { None };
         }
-        let nb = db.perp();
-        // The neighbor's body end: away from `p` when the location lines are off center.
-        let pb = b.end_ray(b_start).0;
-        // Pair this wall's ray-left face with the neighbor's ray-right face, and vice versa.
-        let (vl, vr) = a.ray_faces(at_start);
-        let (bl, br) = b.ray_faces(b_start);
-        let left = face_depth(&a, at_start, vl, b.face(br), (pb - nb * b.half, db), p, da)?;
-        let right = face_depth(&a, at_start, vr, b.face(bl), (pb + nb * b.half, db), p, da)?;
-        return Some(EndJoin { ray_left: clamp(left), ray_right: clamp(right), host: None });
+        let left = miter_depth(walls, (me, at_start), (bi, b_start), true)?;
+        let right = miter_depth(walls, (me, at_start), (bi, b_start), false)?;
+        return Some(EndJoin { ray_left: clamp(left), ray_right: clamp(right), ..Default::default() });
     }
 
     // Three or more ends: the thickest collinear pair runs through, the
@@ -474,7 +682,10 @@ pub(crate) fn resolve_join(walls: &[WallLine], me: usize, at_start: bool) -> Opt
                 }
             }
         }
-        let (i, j, _) = through?;
+        // No pair runs through: every end is mitered against its neighbours.
+        let Some((i, j, _)) = through else {
+            return junction(walls, me, at_start, &ends);
+        };
         if me == i || me == j {
             return square();
         }
@@ -522,6 +733,34 @@ pub(crate) fn arc_band_area(a: &Arc, half: f64, left: (f64, f64), right: (f64, f
     sum.abs()
 }
 
+/// The height of the segment of `chain` (`(u0, u1, z0, z1)` pieces) that
+/// holds `mid`, carried on to `u`: the first or last one before or past
+/// them; `None` for an empty chain.
+fn chain_at(chain: &[(f64, f64, f64, f64)], mid: f64, u: f64) -> Option<f64> {
+    let (u0, u1, z0, z1) = *chain
+        .iter()
+        .find(|s| s.0 - 1e-9 <= mid && mid <= s.1 + 1e-9)
+        .or_else(|| if mid < chain.first()?.0 { chain.first() } else { chain.last() })?;
+    let t = if (u1 - u0).abs() > 1e-12 { (u - u0) / (u1 - u0) } else { 0.0 };
+    Some(z0 + (z1 - z0) * t)
+}
+
+/// Column `c` split at the `cuts` (sorted) that lie inside the stretch
+/// where both its faces run (not in a mitered end).
+fn split_column(c: Column, cuts: &[f64]) -> Vec<Column> {
+    let mut out = Vec::new();
+    let mut c = c;
+    for &u in cuts {
+        let (lo, hi) = (c.left.0.max(c.right.0), c.left.1.min(c.right.1));
+        if u > lo + 1e-6 && u < hi - 1e-6 {
+            out.push(Column { left: (c.left.0, u), right: (c.right.0, u), solid: c.solid.clone() });
+            c = Column { left: (u, c.left.1), right: (u, c.right.1), solid: c.solid };
+        }
+    }
+    out.push(c);
+    out
+}
+
 /// Subtract `cut` from the sorted disjoint `intervals`.
 fn subtract(intervals: &[(f64, f64)], cut: (f64, f64)) -> Vec<(f64, f64)> {
     let mut out = Vec::new();
@@ -551,13 +790,22 @@ impl WallGeom {
         layers: Vec<(f64, f64, String)>,
     ) -> Self {
         let arc = line.arc();
+        let spline = line.path.clone();
         let (_, dir) = line.end_ray(true);
         let length = line.length();
         // At the start the ray runs along +u and ray-left is the wall's left;
         // at the end the ray runs along -u and ray-left is the wall's right.
-        let start_ext = start.map_or((0.0, 0.0), |j| (j.ray_left, j.ray_right));
-        let end_ext = end.map_or((length, length), |j| (length - j.ray_right, length - j.ray_left));
+        let start_ext = start.as_ref().map_or((0.0, 0.0), |j| (j.ray_left, j.ray_right));
+        let end_ext = end.as_ref().map_or((length, length), |j| (length - j.ray_right, length - j.ray_left));
+        // A tip runs from the ray-left face's corner to the ray-right face's: the outline's order at either end.
+        let tip = |j: &Option<EndJoin>| -> Vec<DVec2> {
+            let Some(j) = j else { return Vec::new() };
+            j.tip.iter().map(|p| line.locate(*p)).map(|(u, v)| DVec2::new(u, v)).collect()
+        };
+        let (start_tip, end_tip) = (tip(&start), tip(&end));
         Self {
+            start_tip,
+            end_tip,
             element,
             origin: line.start,
             dir,
@@ -579,21 +827,151 @@ impl WallGeom {
             core_ends: [None, None],
             layer_gaps: Vec::new(),
             arc,
+            spline,
             top_profile: Vec::new(),
+            bottom_profile: Vec::new(),
+            profile: None,
             curtain: None,
+            layer_extents: Vec::new(),
+            slant: 0.0,
         }
+    }
+
+    /// How far a slanted wall's body has moved in plan at height `z`
+    /// (zero for an upright wall).
+    pub fn lean_at(&self, z: f64) -> DVec2 {
+        if self.slant == 0.0 { DVec2::ZERO } else { self.normal * (self.slant * (z - self.base_z)) }
+    }
+
+    /// The wall as it stands at height `z`, for plans: a slanted wall's
+    /// upright description moved by [`Self::lean_at`] (itself when upright).
+    pub fn at_height(&self, z: f64) -> std::borrow::Cow<'_, Self> {
+        if self.slant == 0.0 {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut g = self.clone();
+        g.origin += self.lean_at(z);
+        std::borrow::Cow::Owned(g)
     }
 
     /// The top of the profile segment that holds `mid`, carried on to `u`
     /// (the corners of a mitered end lie a little beyond); `None` with a
     /// flat top.
     pub fn profile_top(&self, mid: f64, u: f64) -> Option<f64> {
-        let (u0, u1, z0, z1) =
-            *self.top_profile.iter().find(|s| s.0 - 1e-9 <= mid && mid <= s.1 + 1e-9).or_else(|| {
-                if mid < self.top_profile.first()?.0 { self.top_profile.first() } else { self.top_profile.last() }
-            })?;
-        let t = if (u1 - u0).abs() > 1e-12 { (u - u0) / (u1 - u0) } else { 0.0 };
-        Some(z0 + (z1 - z0) * t)
+        chain_at(&self.top_profile, mid, u)
+    }
+
+    /// The bottom of an elevation profile at `u`, like [`Self::profile_top`];
+    /// `None` with a flat base.
+    pub fn profile_bottom(&self, mid: f64, u: f64) -> Option<f64> {
+        chain_at(&self.bottom_profile, mid, u)
+    }
+
+    /// Follow an elevation profile (absolute elevations; call after
+    /// [`Self::set_openings`], with openings that lie inside it): the
+    /// columns split at the points of its chains, so each one's base and top
+    /// are single planes, their solid heights measured at their middles.
+    pub(crate) fn set_elevation(&mut self, chains: Chains) {
+        let mut cuts: Vec<f64> = chains.bottom.iter().chain(&chains.top).map(|p| p.x).collect();
+        cuts.sort_by(f64::total_cmp);
+        cuts.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+        let mut columns = Vec::with_capacity(self.columns.len() + cuts.len());
+        for c in std::mem::take(&mut self.columns) {
+            columns.extend(split_column(c, &cuts));
+        }
+        self.bottom_profile = Chains::segments(&chains.bottom);
+        self.top_profile = Chains::segments(&chains.top);
+        self.profile = Some(chains);
+        // Each column from its base to its top, less the openings through it.
+        for c in &mut columns {
+            let mid = (c.left.0.max(c.right.0) + c.left.1.min(c.right.1)) * 0.5;
+            let base = chain_at(&self.bottom_profile, mid, mid).unwrap_or(self.base_z);
+            let top = chain_at(&self.top_profile, mid, mid).unwrap_or(self.top_z).max(base);
+            let mut solid = vec![(base, top)];
+            for o in self.openings.iter().filter(|o| o.u0 <= mid && mid <= o.u1) {
+                solid = subtract(&solid, (o.z0, o.z1));
+            }
+            c.solid = solid;
+        }
+        self.columns = columns;
+    }
+
+    /// Whether the wall follows an elevation profile.
+    pub fn is_profiled(&self) -> bool {
+        self.profile.is_some()
+    }
+
+    /// The columns as a level plane at `z` cuts them: with an elevation
+    /// profile, split where its chains cross `z`, each piece's solid
+    /// heights those at its middle, so whether it is solid at `z` holds
+    /// across it; otherwise the columns themselves. A banded wall's are split
+    /// where any layer's bottom or top crosses `z`, their solid heights the
+    /// layers' union.
+    pub fn cut_columns(&self, z: f64) -> Vec<Column> {
+        if self.is_banded() {
+            return self.banded_cut_columns(z);
+        }
+        if !self.is_profiled() {
+            return self.columns.clone();
+        }
+        let mut out = Vec::with_capacity(self.columns.len());
+        for c in &self.columns {
+            let (lo, hi) = (c.left.0.max(c.right.0), c.left.1.min(c.right.1));
+            let mid = (lo + hi) * 0.5;
+            let mut cuts = Vec::new();
+            for line in [&self.bottom_profile, &self.top_profile] {
+                let (Some(a), Some(b)) = (chain_at(line, mid, lo), chain_at(line, mid, hi)) else { continue };
+                if (a - z) * (b - z) < 0.0 {
+                    cuts.push(lo + (hi - lo) * (z - a) / (b - a));
+                }
+            }
+            cuts.sort_by(f64::total_cmp);
+            for piece in split_column(c.clone(), &cuts) {
+                let at = (piece.left.0.max(piece.right.0) + piece.left.1.min(piece.right.1)) * 0.5;
+                // Heights from the whole column's planes, taken at the piece's middle.
+                let solid = self.intervals_at(c, at);
+                out.push(Column { solid, ..piece });
+            }
+        }
+        out
+    }
+
+    /// Whether the body is solid at `z` at `u` along the centerline.
+    pub fn solid_at(&self, u: f64, z: f64) -> bool {
+        self.column_at(u).is_some_and(|c| self.intervals_at(c, u).iter().any(|&(a, b)| a <= z && z <= b))
+    }
+
+    /// The outline of an elevation profile in the wall's frame (`u` along
+    /// the centerline, absolute `z`), counter-clockwise, carried on past
+    /// its ends to the corners of mitered ends as the body is: where the
+    /// body runs from `u0` to `u1`.
+    pub fn profile_outline(&self) -> Option<Vec<DVec2>> {
+        let chains = self.profile.as_ref()?;
+        let (u0, u1) = (
+            self.start_ext.0.min(self.start_ext.1).min(chains.span().0),
+            self.end_ext.0.max(self.end_ext.1).max(chains.span().1),
+        );
+        let (first, last) = (chains.span().0, chains.span().1);
+        let mut bottom = chains.bottom.clone();
+        let mut top = chains.top.clone();
+        // Carried on along the first and last pieces of each chain.
+        if u0 < first - 1e-9 {
+            let at = |line: &[(f64, f64, f64, f64)], fallback: f64| chain_at(line, first, u0).unwrap_or(fallback);
+            bottom.insert(0, DVec2::new(u0, at(&self.bottom_profile, self.base_z)));
+            top.insert(0, DVec2::new(u0, at(&self.top_profile, self.top_z)));
+        }
+        if u1 > last + 1e-9 {
+            let at = |line: &[(f64, f64, f64, f64)], fallback: f64| chain_at(line, last, u1).unwrap_or(fallback);
+            bottom.push(DVec2::new(u1, at(&self.bottom_profile, self.base_z)));
+            top.push(DVec2::new(u1, at(&self.top_profile, self.top_z)));
+        }
+        let mut outline = bottom;
+        outline.extend(top.into_iter().rev());
+        outline.dedup_by(|a, b| a.distance(*b) < 1e-9);
+        if outline.first().zip(outline.last()).is_some_and(|(a, b)| a.distance(*b) < 1e-9) {
+            outline.pop();
+        }
+        Some(outline)
     }
 
     /// Follow a top profile: the columns split where its segments meet, so
@@ -602,49 +980,76 @@ impl WallGeom {
         let cuts: Vec<f64> = profile.iter().skip(1).map(|s| s.0).collect();
         let mut columns = Vec::with_capacity(self.columns.len() + cuts.len());
         for c in std::mem::take(&mut self.columns) {
-            let mut c = c;
-            for &u in &cuts {
-                let (lo, hi) = (c.left.0.max(c.right.0), c.left.1.min(c.right.1));
-                if u > lo + 1e-6 && u < hi - 1e-6 {
-                    columns.push(Column { left: (c.left.0, u), right: (c.right.0, u), solid: c.solid.clone() });
-                    c = Column { left: (u, c.left.1), right: (u, c.right.1), solid: c.solid };
-                }
-            }
-            columns.push(c);
+            columns.extend(split_column(c, &cuts));
         }
         self.columns = columns;
         self.top_profile = profile;
     }
 
-    /// The solid intervals of column `c` at `u`, its top following the profile.
-    fn intervals_at(&self, c: &Column, u: f64) -> Vec<(f64, f64)> {
+    /// The solid intervals of column `c` at `u`, its top following the
+    /// profile (and, with an elevation profile, its base too: the lowest
+    /// interval's bottom and the highest's top where they are the chains'
+    /// rather than an opening's). A banded wall's are the union of its
+    /// layers' (see [`Self::layer_intervals`] for one layer's).
+    pub fn intervals_at(&self, c: &Column, u: f64) -> Vec<(f64, f64)> {
+        if self.is_banded() {
+            return self.union_at(c, u);
+        }
         let mut out = c.solid.clone();
         let mid = (c.left.0.max(c.right.0) + c.left.1.min(c.right.1)) * 0.5;
-        if let (Some(last), Some(z)) = (out.last_mut(), self.profile_top(mid, u)) {
-            last.1 = z.max(last.0 + 0.01);
+        if !self.is_profiled() {
+            if let (Some(last), Some(z)) = (out.last_mut(), self.profile_top(mid, u)) {
+                last.1 = z.max(last.0 + 0.01);
+            }
+            return out;
+        }
+        if let (Some(last), Some(at_mid), Some(z)) =
+            (out.last_mut(), self.profile_top(mid, mid), self.profile_top(mid, u))
+            && last.1 >= at_mid - 1e-9
+        {
+            last.1 = z;
+        }
+        if let (Some(first), Some(at_mid), Some(z)) =
+            (out.first_mut(), self.profile_bottom(mid, mid), self.profile_bottom(mid, u))
+            && first.0 <= at_mid + 1e-9
+        {
+            first.0 = z;
+        }
+        for iv in &mut out {
+            iv.1 = iv.1.max(iv.0);
         }
         out
     }
 
+    /// Whether the centerline is an arc or a spline: its faces are curved.
+    pub fn is_curved(&self) -> bool {
+        self.arc.is_some() || self.spline.is_some()
+    }
+
     /// World plan position of wall-local `(u, v)`.
     pub fn world(&self, u: f64, v: f64) -> DVec2 {
-        match &self.arc {
-            Some(a) => a.at(u, v),
-            None => self.origin + self.dir * u + self.normal * v,
+        match (&self.spline, &self.arc) {
+            (Some(p), _) => p.at(u, v),
+            (None, Some(a)) => a.at(u, v),
+            (None, None) => self.origin + self.dir * u + self.normal * v,
         }
     }
 
     /// Wall-local `(u, v)` of a plan point (arc walls: along the arc, the
     /// distance from its start measured to the nearer side of its gap).
     pub fn local(&self, p: DVec2) -> (f64, f64) {
-        match &self.arc {
-            Some(a) => a.locate(p),
-            None => ((p - self.origin).dot(self.dir), (p - self.origin).dot(self.normal)),
+        match (&self.spline, &self.arc) {
+            (Some(path), _) => path.locate(p),
+            (None, Some(a)) => a.locate(p),
+            (None, None) => ((p - self.origin).dot(self.dir), (p - self.origin).dot(self.normal)),
         }
     }
 
     /// Direction of the centerline at `u`.
     pub fn tangent(&self, u: f64) -> DVec2 {
+        if let Some(path) = &self.spline {
+            return path.tangent(u);
+        }
         self.arc.map_or(self.dir, |a| a.tangent(u))
     }
 
@@ -655,23 +1060,23 @@ impl WallGeom {
 
     /// A straight frame `(origin, dir, normal)` matching the wall at `u`:
     /// `origin + dir * x + normal * y` is the wall point `(x, y)` for `x`
-    /// near `u` (exact for straight walls; the tangent frame for arcs).
+    /// near `u` (exact for straight walls; the tangent frame for arcs and splines).
     pub fn frame_at(&self, u: f64) -> (DVec2, DVec2, DVec2) {
-        match &self.arc {
-            None => (self.origin, self.dir, self.normal),
-            Some(_) => {
-                let t = self.tangent(u);
-                (self.world(u, 0.0) - t * u, t, t.perp())
-            }
+        if !self.is_curved() {
+            return (self.origin, self.dir, self.normal);
         }
+        let t = self.tangent(u);
+        (self.world(u, 0.0) - t * u, t, t.perp())
     }
 
     /// The line `v` to the left of the centerline between `u0` and `u1`,
-    /// as a polyline (two points for straight walls, short chords of the arc otherwise).
+    /// as a polyline (two points for straight walls, short chords of the
+    /// arc, the chords of a spline wall through its stations).
     pub fn path(&self, u0: f64, u1: f64, v: f64) -> Vec<DVec2> {
-        match &self.arc {
-            Some(a) => a.points(u0, u1, v, ARC_STEP),
-            None => vec![self.world(u0, v), self.world(u1, v)],
+        match (&self.spline, &self.arc) {
+            (Some(p), _) => p.line(u0, u1, v),
+            (None, Some(a)) => a.points(u0, u1, v, ARC_STEP),
+            (None, None) => vec![self.world(u0, v), self.world(u1, v)],
         }
     }
 
@@ -787,22 +1192,77 @@ impl WallGeom {
         pts
     }
 
-    /// Exact plan area of [`Self::outline`] (arcs included).
+    /// Exact plan area of [`Self::outline`] (arcs included; a spline wall's
+    /// is that of its chords).
     pub fn outline_area(&self, left: (f64, f64), right: (f64, f64)) -> f64 {
         match &self.arc {
-            Some(a) => arc_band_area(a, self.half, left, right),
-            None => crate::polygon::area(&self.outline(left, right)),
+            Some(a) if self.spline.is_none() => arc_band_area(a, self.half, left, right),
+            _ => crate::polygon::area(&self.outline(left, right)),
         }
     }
 
-    /// Plan footprint of a column, counter-clockwise.
+    /// Plan footprint of a column, counter-clockwise (with the tip of an
+    /// end it reaches, see [`Self::start_tip`]).
     pub fn column_polygon(&self, c: &Column) -> Vec<DVec2> {
-        self.outline(c.left, c.right)
+        self.outline_with_tips(c.left, c.right, (self.reaches_end(c, true), self.reaches_end(c, false)))
     }
 
     /// Full plan footprint of the wall.
     pub fn footprint(&self) -> Vec<DVec2> {
-        self.outline((self.start_ext.0, self.end_ext.0), (self.start_ext.1, self.end_ext.1))
+        self.outline_with_tips((self.start_ext.0, self.end_ext.0), (self.start_ext.1, self.end_ext.1), (true, true))
+    }
+
+    /// [`Self::outline`] with the tips of the start and of the end where asked.
+    fn outline_with_tips(&self, left: (f64, f64), right: (f64, f64), (start, end): (bool, bool)) -> Vec<DVec2> {
+        let h = self.half;
+        let world = |t: &DVec2| self.world(t.x, t.y);
+        let mut pts = self.path(right.0, right.1, -h);
+        if end {
+            pts.extend(self.end_tip.iter().map(world));
+        }
+        pts.extend(self.path(left.1, left.0, h));
+        if start {
+            pts.extend(self.start_tip.iter().map(world));
+        }
+        pts
+    }
+
+    /// Whether column `c` runs to the wall's start (`at_start`) or end, cut as the wall's end is.
+    pub fn reaches_end(&self, c: &Column, at_start: bool) -> bool {
+        let (ext, l, r) =
+            if at_start { (self.start_ext, c.left.0, c.right.0) } else { (self.end_ext, c.left.1, c.right.1) };
+        (ext.0 - l).abs() < 1e-9 && (ext.1 - r).abs() < 1e-9
+    }
+
+    /// The tip of the start (`at_start`) or of the end (see
+    /// [`Self::start_tip`]) as a plan polygon, counter-clockwise: the end's
+    /// cut and the tip beyond it. `None` without one.
+    pub fn tip_polygon(&self, at_start: bool) -> Option<Vec<DVec2>> {
+        let h = self.half;
+        let (tip, first, last) = if at_start {
+            (&self.start_tip, self.world(self.start_ext.0, h), self.world(self.start_ext.1, -h))
+        } else {
+            (&self.end_tip, self.world(self.end_ext.1, -h), self.world(self.end_ext.0, h))
+        };
+        if tip.is_empty() {
+            return None;
+        }
+        let mut pts = vec![first];
+        pts.extend(tip.iter().map(|t| self.world(t.x, t.y)));
+        pts.push(last);
+        Some(pts)
+    }
+
+    /// The solid intervals of the tip of an end that column `c` reaches:
+    /// level, the column's at the middle of the end's cut.
+    fn tip_heights(&self, c: &Column, at_start: bool) -> Vec<(f64, f64)> {
+        let (l, r) = if at_start { self.start_ext } else { self.end_ext };
+        self.intervals_at(c, (l + r) * 0.5)
+    }
+
+    /// The tips of the ends column `c` reaches, as [`Self::tip_polygon`]s.
+    pub fn column_tips(&self, c: &Column) -> Vec<Vec<DVec2>> {
+        [true, false].into_iter().filter(|&s| self.reaches_end(c, s)).filter_map(|s| self.tip_polygon(s)).collect()
     }
 
     /// Cut openings and split the wall into columns.
@@ -902,32 +1362,55 @@ impl WallGeom {
 
     /// Net volume: each column's plan area times its solid height, less the
     /// recesses. Computed analytically because the body solid omits end caps
-    /// at joins (and meshes arcs with chords).
+    /// at joins (and meshes arcs with chords). A banded wall's is the sum of
+    /// its layers' ([`Self::layer_volumes`]).
     pub fn volume(&self) -> f64 {
+        if self.is_banded() {
+            return self.layer_volumes().iter().sum::<f64>().max(0.0);
+        }
         let body: f64 = self
             .columns
             .iter()
             .map(|c| {
-                let mid = (c.left.0.max(c.right.0) + c.left.1.min(c.right.1)) * 0.5;
-                let height: f64 = self.intervals_at(c, mid).iter().map(|(z0, z1)| z1 - z0).sum();
-                self.outline_area(c.left, c.right) * height
+                // Heights that vary along the wall are planes: their mean over the
+                // footprint is their height at its centroid.
+                let at = self.centroid_u(c);
+                let height: f64 = self.intervals_at(c, at).iter().map(|(z0, z1)| z1 - z0).sum();
+                let tips: f64 = [true, false]
+                    .into_iter()
+                    .filter(|&s| self.reaches_end(c, s))
+                    .filter_map(|s| {
+                        let height: f64 = self.tip_heights(c, s).iter().map(|(z0, z1)| z1 - z0).sum();
+                        Some(crate::polygon::area(&self.tip_polygon(s)?) * height)
+                    })
+                    .sum();
+                self.outline_area(c.left, c.right) * height + tips
             })
             .sum();
         let recessed: f64 = self.recesses.iter().map(|r| self.recess_volume(r)).sum();
         (body - recessed).max(0.0)
     }
 
-    /// The pieces `(u0, u1, z0, top at u0, top at u1)` of the face on `side`
-    /// from `ua` to `ub`, from `z0` up to a top running from `za` to `zb`,
-    /// that no recess opens.
-    fn face_pieces(&self, side: f64, (ua, ub): (f64, f64), z0: f64, (za, zb): (f64, f64)) -> Vec<[f64; 5]> {
+    /// The pieces `[u0, u1, bottom at u0, bottom at u1, top at u0, top at
+    /// u1]` of the face on `side` from `ua` to `ub`, from a bottom running
+    /// from `ba` to `bb` up to a top running from `za` to `zb`, that no
+    /// recess opens.
+    fn face_pieces(
+        &self,
+        side: f64,
+        (ua, ub): (f64, f64),
+        (ba, bb): (f64, f64),
+        (za, zb): (f64, f64),
+    ) -> Vec<[f64; 6]> {
         let (lo, hi) = (ua.min(ub), ua.max(ub));
-        let top = |u: f64| if (ub - ua).abs() > 1e-12 { za + (zb - za) * (u - ua) / (ub - ua) } else { za };
-        let zmax = za.max(zb);
+        let lerp =
+            |a: f64, b: f64, u: f64| if (ub - ua).abs() > 1e-12 { a + (b - a) * (u - ua) / (ub - ua) } else { a };
+        let (bottom, top) = (|u: f64| lerp(ba, bb, u), |u: f64| lerp(za, zb, u));
+        let (zmin, zmax) = (ba.min(bb), za.max(zb));
         let holes: Vec<&Recess> =
-            self.recesses.iter().filter(|r| r.side == side && r.overlaps((lo, hi), (z0, zmax))).collect();
+            self.recesses.iter().filter(|r| r.side == side && r.overlaps((lo, hi), (zmin, zmax))).collect();
         if holes.is_empty() {
-            return vec![[lo, hi, z0, top(lo), top(hi)]];
+            return vec![[lo, hi, bottom(lo), bottom(hi), top(lo), top(hi)]];
         }
         let mut cuts = vec![lo, hi];
         cuts.extend(holes.iter().flat_map(|r| [r.u0, r.u1]).filter(|u| *u > lo + 1e-9 && *u < hi - 1e-9));
@@ -940,18 +1423,38 @@ impl WallGeom {
             let mut over: Vec<(f64, f64)> =
                 holes.iter().filter(|r| r.u0 <= mid && mid <= r.u1).map(|r| (r.z0, r.z1)).collect();
             over.sort_by(|x, y| x.0.total_cmp(&y.0));
-            let mut from = z0;
+            let mut from = (bottom(a), bottom(b));
             for (h0, h1) in over {
-                if h0 > from + 1e-9 {
-                    out.push([a, b, from, h0, h0]);
+                if h0 > from.0.min(from.1) + 1e-9 {
+                    out.push([a, b, from.0.min(h0), from.1.min(h0), h0, h0]);
                 }
-                from = from.max(h1);
+                from = (from.0.max(h1), from.1.max(h1));
             }
-            if top(a) > from + 1e-9 || top(b) > from + 1e-9 {
-                out.push([a, b, from, top(a).max(from), top(b).max(from)]);
+            if top(a) > from.0 + 1e-9 || top(b) > from.1 + 1e-9 {
+                out.push([a, b, from.0, from.1, top(a).max(from.0), top(b).max(from.1)]);
             }
         }
         out
+    }
+
+    /// Where along the centerline the centroid of a column's footprint lies
+    /// (its middle in an arc wall, whose heights are level).
+    fn centroid_u(&self, c: &Column) -> f64 {
+        let mid = (c.left.0.max(c.right.0) + c.left.1.min(c.right.1)) * 0.5;
+        if self.is_curved() || (self.top_profile.is_empty() && self.bottom_profile.is_empty()) {
+            return mid;
+        }
+        let h = self.half;
+        let quad =
+            [DVec2::new(c.right.0, -h), DVec2::new(c.right.1, -h), DVec2::new(c.left.1, h), DVec2::new(c.left.0, h)];
+        let (mut area, mut moment) = (0.0, 0.0);
+        for i in 0..4 {
+            let (a, b) = (quad[i], quad[(i + 1) % 4]);
+            let cross = a.perp_dot(b);
+            area += cross;
+            moment += (a.x + b.x) * cross;
+        }
+        if area.abs() < 1e-15 { mid } else { moment / (3.0 * area) }
     }
 
     pub fn column_at(&self, u: f64) -> Option<&Column> {
@@ -969,11 +1472,60 @@ impl WallGeom {
         }
     }
 
-    /// Exterior faces of the wall body (arc faces as smooth facets).
+    /// The left normal of the facet of the line `v` to the left of the
+    /// centerline between `u0` and `u1`: the wall's normal at its middle (a
+    /// chord of an arc is square to it), or the chord's own in a spline
+    /// wall, whose chords are not.
+    pub(crate) fn facet_normal(&self, u0: f64, u1: f64, v: f64) -> DVec2 {
+        if self.spline.is_some()
+            && let Some(d) = (self.world(u1, v) - self.world(u0, v)).try_normalize()
+        {
+            return if u1 >= u0 { d.perp() } else { -d.perp() };
+        }
+        self.normal_at((u0 + u1) * 0.5)
+    }
+
+    /// Where a column is split along the wall to mesh it, as fractions
+    /// `(numerator, denominator)` of the way along it, from 0 to 1: its two
+    /// ends for a straight wall, even steps of an arc, and for a spline
+    /// wall every station of its centerline on either face (an end column's
+    /// faces span different stretches when its end is mitered, so each
+    /// station is taken on both).
+    pub(crate) fn steps(&self, c: &Column) -> Vec<(f64, f64)> {
+        let Some(path) = &self.spline else {
+            let n = self.segments(c);
+            return (0..=n).map(|i| (i as f64, n as f64)).collect();
+        };
+        let mut fractions = vec![0.0, 1.0];
+        for (u0, u1) in [c.left, c.right] {
+            let span = u1 - u0;
+            if span > 1e-9 {
+                fractions.extend(path.stations_between(u0, u1).map(|u| (u - u0) / span));
+            }
+        }
+        fractions.sort_by(f64::total_cmp);
+        fractions.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+        fractions.into_iter().map(|f| (f, 1.0)).collect()
+    }
+
+    /// Exterior faces of the wall body (arc faces as smooth facets). A
+    /// banded wall's is stepped across it (see [`Self::bands`]).
     pub fn to_solid(&self, color: [u8; 3]) -> Solid {
+        let mut s = self.upright_solid(color);
+        if self.slant != 0.0 {
+            s.shear(self.base_z, self.normal * self.slant);
+        }
+        s
+    }
+
+    /// The body of the wall standing upright (before a slanted wall's shear).
+    fn upright_solid(&self, color: [u8; 3]) -> Solid {
+        if self.is_banded() {
+            return self.banded_solid(color);
+        }
         let mut s = Solid::new(self.element, Category::Wall, color);
         let h = self.half;
-        let curved = self.arc.is_some();
+        let curved = self.is_curved();
         let flat = |v: DVec2| DVec3::new(v.x, v.y, 0.0);
         let quad = |u0: f64, v0: f64, u1: f64, v1: f64, z0: f64, z1: f64, n: DVec3| {
             let verts = vec![
@@ -984,45 +1536,58 @@ impl WallGeom {
             ];
             Face::new(verts, n)
         };
-        // Faces of an arc are facets of one smooth surface.
+        // Faces of an arc or a spline are facets of one smooth surface.
         let side = |mut f: Face| {
             f.smooth = curved;
             f
         };
-        // A quad whose top runs from `za` (at u0) to `zb` (at u1).
-        let slanted = |u0: f64, v0: f64, u1: f64, v1: f64, z0: f64, za: f64, zb: f64, n: DVec3| {
-            let verts = vec![
-                self.world3(u0, v0, z0),
-                self.world3(u1, v1, z0),
+        // A quad whose bottom runs from `ba` to `bb` and top from `za` to `zb`
+        // (at u0 and u1); corners where they meet are kept once, and one
+        // with no area is left out.
+        let slanted = |u0: f64, v0: f64, u1: f64, v1: f64, (ba, bb): (f64, f64), (za, zb): (f64, f64), n: DVec3| {
+            let mut verts = vec![
+                self.world3(u0, v0, ba),
+                self.world3(u1, v1, bb),
                 self.world3(u1, v1, zb),
                 self.world3(u0, v0, za),
             ];
-            Face::new(verts, n)
+            verts.dedup_by(|a, b| a.distance(*b) < 1e-12);
+            if verts.len() > 1 && verts.first().zip(verts.last()).is_some_and(|(a, b)| a.distance(*b) < 1e-12) {
+                verts.pop();
+            }
+            (verts.len() >= 3).then(|| Face::new(verts, n))
         };
         for (ci, c) in self.columns.iter().enumerate() {
-            let n = self.segments(c);
-            let at = |range: (f64, f64), i: usize| range.0 + (range.1 - range.0) * i as f64 / n as f64;
+            let steps = self.steps(c);
+            let at = |range: (f64, f64), (num, den): (f64, f64)| range.0 + (range.1 - range.0) * num / den;
             let last = c.solid.len().saturating_sub(1);
             for (k, &(z0, z1)) in c.solid.iter().enumerate() {
-                // The top interval follows the profile; others are level.
+                // The top interval follows the profile, the bottom one an elevation profile's base; others are level.
                 let top = |u: f64| if k == last { self.intervals_at(c, u).last().map_or(z1, |iv| iv.1) } else { z1 };
-                for i in 0..n {
-                    let (l0, l1) = (at(c.left, i), at(c.left, i + 1));
-                    let (r0, r1) = (at(c.right, i), at(c.right, i + 1));
+                let bottom = |u: f64| if k == 0 { self.intervals_at(c, u).first().map_or(z0, |iv| iv.0) } else { z0 };
+                for step in steps.windows(2) {
+                    let (l0, l1) = (at(c.left, step[0]), at(c.left, step[1]));
+                    let (r0, r1) = (at(c.right, step[0]), at(c.right, step[1]));
                     let poly = [self.world(r0, -h), self.world(r1, -h), self.world(l1, h), self.world(l0, h)];
                     let tops = [top(r0), top(r1), top(l1), top(l0)];
+                    let bottoms = [bottom(r0), bottom(r1), bottom(l1), bottom(l0)];
                     let upper: Vec<DVec3> = poly.iter().zip(tops).map(|(p, z)| DVec3::new(p.x, p.y, z)).collect();
                     let up = (upper[1] - upper[0]).cross(upper[2] - upper[0]).try_normalize().unwrap_or(DVec3::Z);
                     s.faces.push(Face::new(upper, up));
-                    s.faces.push(Face::new(poly.iter().rev().map(|p| DVec3::new(p.x, p.y, z0)).collect(), -DVec3::Z));
-                    let right_n = -flat(self.normal_at((r0 + r1) * 0.5));
-                    let left_n = flat(self.normal_at((l0 + l1) * 0.5));
+                    let lower: Vec<DVec3> =
+                        poly.iter().zip(bottoms).rev().map(|(p, z)| DVec3::new(p.x, p.y, z)).collect();
+                    let down = (lower[1] - lower[0]).cross(lower[2] - lower[0]).try_normalize().unwrap_or(-DVec3::Z);
+                    s.faces.push(Face::new(lower, down));
+                    let right_n = -flat(self.facet_normal(r0, r1, -h));
+                    let left_n = flat(self.facet_normal(l0, l1, h));
                     // The faces, open where a recess is.
-                    for [a, b, from, ta, tb] in self.face_pieces(-1.0, (r0, r1), z0, (tops[0], tops[1])) {
-                        s.faces.push(side(slanted(a, -h, b, -h, from, ta, tb, right_n)));
+                    let right = self.face_pieces(-1.0, (r0, r1), (bottoms[0], bottoms[1]), (tops[0], tops[1]));
+                    for [a, b, ba, bb, ta, tb] in right {
+                        s.faces.extend(slanted(a, -h, b, -h, (ba, bb), (ta, tb), right_n).map(side));
                     }
-                    for [a, b, from, ta, tb] in self.face_pieces(1.0, (l0, l1), z0, (tops[3], tops[2])) {
-                        s.faces.push(side(slanted(b, h, a, h, from, tb, ta, left_n)));
+                    let left = self.face_pieces(1.0, (l0, l1), (bottoms[3], bottoms[2]), (tops[3], tops[2]));
+                    for [a, b, ba, bb, ta, tb] in left {
+                        s.faces.extend(slanted(b, h, a, h, (bb, ba), (tb, ta), left_n).map(side));
                     }
                 }
             }
@@ -1048,7 +1613,80 @@ impl WallGeom {
                 }
             }
         }
-        // Inside each recess: its back, its two sides, its bottom and its top.
+        self.recess_faces(&mut s);
+        // The tip an end carries at a junction: its top and bottom, and its
+        // sides where no other wall closes the joint (instead of the cap).
+        let ends = [(true, self.columns.first(), self.start_joined), (false, self.columns.last(), self.end_joined)];
+        let mut tipped = [false, false];
+        for (k, (at_start, col, joined)) in ends.into_iter().enumerate() {
+            let (Some(col), Some(tip)) = (col, self.tip_polygon(at_start)) else { continue };
+            tipped[k] = true;
+            for (z0, z1) in self.tip_heights(col, at_start) {
+                s.faces.push(Face::new(tip.iter().map(|p| DVec3::new(p.x, p.y, z1)).collect(), DVec3::Z));
+                s.faces.push(Face::new(tip.iter().rev().map(|p| DVec3::new(p.x, p.y, z0)).collect(), -DVec3::Z));
+                if joined {
+                    continue;
+                }
+                for w in tip.windows(2) {
+                    let (a, b) = (w[0], w[1]);
+                    let n = (b - a).perp().normalize_or_zero();
+                    let verts = vec![
+                        DVec3::new(a.x, a.y, z0),
+                        DVec3::new(b.x, b.y, z0),
+                        DVec3::new(b.x, b.y, z1),
+                        DVec3::new(a.x, a.y, z1),
+                    ];
+                    s.faces.push(Face::new(verts, -DVec3::new(n.x, n.y, 0.0)));
+                }
+            }
+        }
+        // End caps, omitted where another wall closes the joint.
+        let cap = |s: &mut Solid, col: &Column, (ul, ur): (f64, f64), outward: f64| {
+            let e = self.world(ul, h) - self.world(ur, -h);
+            let mut n = e.perp().normalize_or_zero();
+            if n.dot(self.tangent((ul + ur) * 0.5) * outward) < 0.0 {
+                n = -n;
+            }
+            let n3 = DVec3::new(n.x, n.y, 0.0);
+            let (at_r, at_l) = (self.intervals_at(col, ur), self.intervals_at(col, ul));
+            for (&(br, tr), &(bl, tl)) in at_r.iter().zip(&at_l) {
+                s.faces.extend(slanted(ur, -h, ul, h, (br, bl), (tr, tl), n3));
+            }
+        };
+        if !self.start_joined
+            && !tipped[0]
+            && let Some(c) = self.columns.first()
+        {
+            cap(&mut s, c, self.start_ext, -1.0);
+        }
+        if !self.end_joined
+            && !tipped[1]
+            && let Some(c) = self.columns.last()
+        {
+            cap(&mut s, c, self.end_ext, 1.0);
+        }
+        s
+    }
+
+    /// Inside each recess: its back, its two sides, its bottom and its top.
+    fn recess_faces(&self, s: &mut Solid) {
+        let h = self.half;
+        let curved = self.is_curved();
+        let flat = |v: DVec2| DVec3::new(v.x, v.y, 0.0);
+        let quad = |u0: f64, v0: f64, u1: f64, v1: f64, z0: f64, z1: f64, n: DVec3| {
+            let verts = vec![
+                self.world3(u0, v0, z0),
+                self.world3(u1, v1, z0),
+                self.world3(u1, v1, z1),
+                self.world3(u0, v0, z1),
+            ];
+            Face::new(verts, n)
+        };
+        // Faces of an arc are facets of one smooth surface.
+        let side = |mut f: Face| {
+            f.smooth = curved;
+            f
+        };
         for r in &self.recesses {
             let (face, back) = r.across(h);
             let (lo, hi) = (face.min(back), face.max(back));
@@ -1071,30 +1709,6 @@ impl WallGeom {
             s.faces.push(Face::new(floor.iter().map(|p| DVec3::new(p.x, p.y, r.z0)).collect(), DVec3::Z));
             s.faces.push(Face::new(floor.iter().rev().map(|p| DVec3::new(p.x, p.y, r.z1)).collect(), -DVec3::Z));
         }
-        // End caps, omitted where another wall closes the joint.
-        let cap = |s: &mut Solid, col: &Column, (ul, ur): (f64, f64), outward: f64| {
-            let e = self.world(ul, h) - self.world(ur, -h);
-            let mut n = e.perp().normalize_or_zero();
-            if n.dot(self.tangent((ul + ur) * 0.5) * outward) < 0.0 {
-                n = -n;
-            }
-            let n3 = DVec3::new(n.x, n.y, 0.0);
-            let (at_r, at_l) = (self.intervals_at(col, ur), self.intervals_at(col, ul));
-            for (&(z0, zr), &(_, zl)) in at_r.iter().zip(&at_l) {
-                s.faces.push(slanted(ur, -h, ul, h, z0, zr, zl, n3));
-            }
-        };
-        if !self.start_joined
-            && let Some(c) = self.columns.first()
-        {
-            cap(&mut s, c, self.start_ext, -1.0);
-        }
-        if !self.end_joined
-            && let Some(c) = self.columns.last()
-        {
-            cap(&mut s, c, self.end_ext, 1.0);
-        }
-        s
     }
 }
 #[cfg(test)]
@@ -1110,13 +1724,14 @@ mod tests {
             join_end: true,
             bulge: 0.0,
             drawn: [DVec2::new(a.0, a.1), DVec2::new(b.0, b.1)],
+            path: None,
         }
     }
 
     fn geom(walls: &[WallLine], i: usize) -> WallGeom {
         let s = resolve_join(walls, i, true);
         let e = resolve_join(walls, i, false);
-        let mut g = WallGeom::new(ElementId(i as u64), walls[i], 0.0, 3.0, s, e, vec![]);
+        let mut g = WallGeom::new(ElementId(i as u64), walls[i].clone(), 0.0, 3.0, s, e, vec![]);
         g.set_openings(vec![]);
         g
     }
@@ -1283,6 +1898,71 @@ mod tests {
         let mut pair = pair;
         pair[1].half = 0.2;
         assert!(resolve_join(&pair, 0, false).is_none());
+    }
+
+    /// Walls ending at the origin with no pair running through (issue #601):
+    /// their footprints fill the joint with no overlap and no gap, and nothing
+    /// of them lies outside the walls' bands.
+    fn assert_junction_fills_the_joint(walls: &[WallLine]) {
+        let geoms: Vec<WallGeom> = (0..walls.len()).map(|i| geom(walls, i)).collect();
+        for g in &geoms {
+            let at_origin = g.origin.length() < 1e-9;
+            assert!(if at_origin { g.start_joined } else { g.end_joined }, "every wall joins at the point");
+        }
+        assert_eq!(geoms.iter().filter(|g| !g.start_tip.is_empty() || !g.end_tip.is_empty()).count(), 1);
+        let prints: Vec<Vec<DVec2>> = geoms.iter().map(|g| g.footprint()).collect();
+        // The half-band of each wall from the point outward (`margin` inside its edges).
+        let band = |g: &WallGeom, p: DVec2, margin: f64| {
+            let (u, v) = g.local(p);
+            let from_point = if g.origin.length() < 1e-9 { u } else { g.length - u };
+            v.abs() < g.half - margin && from_point > margin
+        };
+        let step = 0.0047;
+        for i in 0..256 {
+            for j in 0..256 {
+                let p = DVec2::new(-0.6 + step * i as f64, -0.6 + step * j as f64);
+                let count = prints.iter().filter(|f| crate::polygon::contains(f, p)).count();
+                assert!(count <= 1, "{p} lies in {count} walls");
+                if geoms.iter().any(|g| band(g, p, 1e-3)) {
+                    assert_eq!(count, 1, "{p} is in a wall's band but in no footprint");
+                }
+                // Within a wall's band carried on past the point (so nothing sticks out).
+                if count == 1 {
+                    assert!(geoms.iter().any(|g| band(g, p, -1e-3 - g.length)), "{p} lies outside every band");
+                }
+            }
+        }
+        // The mesh of each wall, closed, holds its volume (a tip's included).
+        for g in &geoms {
+            let mut closed = g.clone();
+            (closed.start_joined, closed.end_joined) = (false, false);
+            let (mesh, volume) = (closed.to_solid([0; 3]).volume(), g.volume());
+            let area = crate::polygon::area(&g.footprint());
+            assert!((mesh - volume).abs() < 1e-9 && (volume - area * 3.0).abs() < 1e-9, "{mesh} {volume} {area}");
+        }
+    }
+
+    #[test]
+    fn three_walls_at_a_point_with_no_pair_through_meet_cleanly() {
+        // Down to the point, along to it and off at 45° (the issue's corner).
+        let walls = [line((0.0, 2.0), (0.0, 0.0)), line((-2.0, 0.0), (0.0, 0.0)), line((0.0, 0.0), (1.5, -1.5))];
+        assert_junction_fills_the_joint(&walls);
+        // The thickest wall carries the middle.
+        let mut thick = walls.clone();
+        thick[1].half = 0.15;
+        assert_junction_fills_the_joint(&thick);
+        assert!(!geom(&thick, 1).end_tip.is_empty());
+        // A Y, a narrow fork, and four walls.
+        let at = |deg: f64, out: bool| {
+            let p = DVec2::from_angle(deg.to_radians()) * 2.0;
+            if out { line((0.0, 0.0), (p.x, p.y)) } else { line((p.x, p.y), (0.0, 0.0)) }
+        };
+        assert_junction_fills_the_joint(&[at(90.0, true), at(210.0, false), at(330.0, true)]);
+        assert_junction_fills_the_joint(&[at(0.0, true), at(30.0, true), at(60.0, false)]);
+        assert_junction_fills_the_joint(&[at(10.0, true), at(80.0, false), at(170.0, true), at(250.0, true)]);
+        // Two walls along each other: every end stays square (and nothing panics).
+        let along = [at(0.0, true), at(0.1, true), at(120.0, true)];
+        assert!((0..3).all(|i| resolve_join(&along, i, true).is_none()));
     }
 
     fn arc(a: (f64, f64), b: (f64, f64), bulge: f64) -> WallLine {

@@ -25,6 +25,8 @@ pub enum RibbonTab {
     Annotate,
     View,
     Manage,
+    /// The buttons of the loaded plugins (shown only when there are some).
+    Plugins,
 }
 
 /// An action that discards unsaved changes, waiting for confirmation.
@@ -36,6 +38,8 @@ pub enum PendingAction {
     OpenPath(std::path::PathBuf),
     OpenSample(&'static str),
     ImportIfc,
+    #[cfg(feature = "rvt")]
+    ImportRvt,
     Close,
     Quit,
 }
@@ -98,6 +102,8 @@ pub struct Dialogs {
     pub browser_org: Option<crate::browser_org_dialog::BrowserOrgDialog>,
     /// The project's line styles.
     pub line_styles: Option<crate::line_styles_dialog::LineStylesDialog>,
+    /// The tag and view mark types (*Annotate → Tag Types*).
+    pub tag_types: Option<crate::tag_type_ui::TagTypesDialog>,
     /// The Sun Settings of a view.
     pub sun: Option<crate::sun_ui::SunDialog>,
     /// The render window of a 3D view (*View → Render*).
@@ -108,8 +114,14 @@ pub struct Dialogs {
     pub fill_patterns: Option<crate::fill_patterns_dialog::FillPatternsDialog>,
     /// The Profile Manager.
     pub profiles: Option<crate::profiles_dialog::ProfilesDialog>,
+    /// The Pipe Catalog.
+    pub pipe_catalog: Option<crate::pipe_catalog_dialog::PipeCatalogDialog>,
+    /// The Material Libraries dialog, over the Material Browser.
+    pub material_library: Option<crate::material_library_dialog::MaterialLibraryDialog>,
     /// *Structure → Grid Frame*.
     pub grid_frame: Option<crate::grid_frame_ui::GridFrameDialog>,
+    /// Rename Group.
+    pub group_rename: Option<crate::group_ui::RenameDialog>,
     /// *Structure → Steel Building*.
     pub steel_building: Option<crate::steel_building_ui::SteelBuildingDialog>,
     /// *Structure → Light Steel Frame / Wood Frame*.
@@ -122,10 +134,51 @@ pub struct Dialogs {
     pub library: Option<crate::library::Library>,
     /// The .obj file whose import options are being asked.
     pub obj_import: Option<std::path::PathBuf>,
+    /// The .glb file whose export options are being asked.
+    pub gltf_export: Option<std::path::PathBuf>,
+    /// Whether the last glTF export compressed its meshes with Draco.
+    pub gltf_draco: bool,
     /// The last choices of the OBJ import dialog.
     pub obj_options: crate::obj_ui::ObjOptions,
     /// The Preferences window.
     pub preferences: Option<crate::preferences::PreferencesDialog>,
+    /// The form of a plugin command (see [`crate::plugin_form`]).
+    pub plugin_form: Option<crate::plugin_form::PluginForm>,
+}
+
+/// A status bar text that lasts while something sets it every frame, such
+/// as what the pointer pre-selects: the status bar, drawn before the views,
+/// shows what the last frame set, and [`StatusHint::end_frame`] asks for
+/// one more frame when that changes, so the text never stays behind.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StatusHint {
+    shown: Option<String>,
+    next: Option<String>,
+}
+
+impl StatusHint {
+    /// The text to show in place of the message.
+    pub fn shown(&self) -> Option<&str> {
+        self.shown.as_deref()
+    }
+
+    /// Shows `text` until a frame no longer sets it.
+    pub fn set(&mut self, text: String) {
+        self.next = Some(text);
+    }
+
+    /// Starts a frame: what it does not set goes.
+    pub fn begin_frame(&mut self) {
+        self.next = None;
+    }
+
+    /// Ends a frame: the text set in it is shown next; true when that
+    /// changed what is shown (the caller repaints).
+    pub fn end_frame(&mut self) -> bool {
+        let changed = self.next != self.shown;
+        self.shown = self.next.take();
+        changed
+    }
 }
 
 pub struct AppState {
@@ -163,10 +216,17 @@ pub struct AppState {
     pub open_requests: Vec<ViewId>,
     /// View tabs open (kept by the dock each frame).
     pub open_tabs: usize,
+    /// The last open view was closed: the project closes with it on the next frame.
+    pub close_with_last_view: bool,
     /// Close every view tab but this one on the next frame.
     pub close_others_than: Option<ViewId>,
+    /// The open views list of the tab bars: tabs drawn, to reveal and to close.
+    pub tab_bar: crate::tab_list::TabBar,
     pub dialogs: Dialogs,
     pub ribbon_tab: RibbonTab,
+    /// The tab shown before a selection brought Modify forward, shown again
+    /// when the selection is cleared while Modify is still the tab.
+    pub ribbon_tab_before: Option<RibbonTab>,
     /// The ribbon shows only its tabs; clicking one shows its panel over the views (`ribbon_peek`).
     pub ribbon_collapsed: bool,
     pub ribbon_peek: bool,
@@ -181,6 +241,8 @@ pub struct AppState {
     pub section_selection: Option<ViewId>,
     /// Status bar message.
     pub message: String,
+    /// A transient status bar text shown in place of the message (see [`StatusHint`]).
+    pub hint: StatusHint,
     /// Cursor position in the active 2D view's coordinates.
     pub cursor: Option<glam::DVec2>,
     /// Typed shortcut letters (e.g. "WA").
@@ -189,6 +251,10 @@ pub struct AppState {
     pub typed: crate::tools::TypedInput,
     /// Default height for new walls.
     pub wall_height: f64,
+    /// Sill of the windows and niches the hosted tool places, set in the
+    /// options bar (`None`: the type's; issue #304). Changing the tool or
+    /// its type clears it (see [`crate::tools::hosted_sill`]).
+    pub hosted_sill: Option<f64>,
     /// The measurement system the tools' sizes were last set for (see
     /// [`AppState::follow_system`]).
     pub tool_system: cc_core::MeasurementSystem,
@@ -202,14 +268,28 @@ pub struct AppState {
     pub railing_host: crate::tools::RailingHostOptions,
     /// Plan layout for new ramps (shape, turn, slope, landing, radius).
     pub ramp_layout: cc_core::RampLayout,
-    /// The wall tool draws arcs (start, end, then a point on the arc).
-    pub wall_arc: bool,
+    /// What the wall tool draws: lines, arcs (start, end, then a point on
+    /// the arc) or splines (the points the wall passes through).
+    pub wall_mode: crate::tools::WallMode,
+    /// The options of the wall tool's shapes (offset, radius, sides, joins).
+    pub wall_draw: crate::wall_draw_ui::WallDrawOptions,
+    /// The wall shape being drawn (see [`crate::wall_draw_ui`]).
+    pub wall_shape: Option<crate::wall_draw_ui::ShapeDraw>,
+    /// The ribbon tab shown before a tool with its own *Modify | Place* tab
+    /// was picked, to go back to when it ends.
+    pub ribbon_tab_before_tool: Option<RibbonTab>,
+    /// The ribbon showed an open sketch in its Modify tab last frame (see
+    /// `ribbon::follow_sketch`).
+    pub ribbon_sketching: bool,
     /// The footing tool, with a strip type, draws arc strips as the wall tool draws arcs.
     pub strip_arc: bool,
     /// The beam tool draws arc beams the same way.
     pub beam_arc: bool,
     /// Level new walls rise to (`None`: unconnected, `wall_height` tall).
     pub wall_top_level: Option<LevelId>,
+    /// The level of the plan view last active: the one tools draw on in a
+    /// 3D view (see [`AppState::work_level`]).
+    pub last_plan_level: Option<LevelId>,
     /// Allow the window to close after the user confirmed.
     pub quit_confirmed: bool,
     /// egui textures of closed 3D views, freed by the app when the GPU is available.
@@ -223,12 +303,18 @@ pub struct AppState {
     pub project_open: bool,
     /// Recently opened or saved projects, most recent first.
     pub recent: Vec<std::path::PathBuf>,
+    /// Component files recently opened from the home screen or saved, most recent first.
+    pub recent_components: Vec<std::path::PathBuf>,
     /// The app preferences (saved with eframe; see `preferences.rs`).
     pub prefs: crate::preferences::Preferences,
     /// Update checks and the notice of a newer release.
     pub updates: crate::update::Updates,
     /// The plugins of the plugins folder and the Plugins window.
     pub plugins: crate::plugins_ui::Plugins,
+    /// The 3D CraftHouse catalog and the components downloaded from it.
+    pub crafthouse: crate::crafthouse::CraftHouse,
+    /// Active Plugin API 3 Component Library catalog worker.
+    pub plugin_catalog: crate::plugin_catalog::PluginCatalogClient,
     /// The open Site Location window.
     pub site: Option<crate::site_ui::SiteDialog>,
     pub thumbnail_jobs: Vec<crate::thumbnails::Job>,
@@ -236,8 +322,12 @@ pub struct AppState {
     pub job: Option<crate::jobs::Job>,
     /// Samples whose thumbnail was already requested this session.
     pub requested_samples: std::collections::BTreeSet<&'static str>,
+    /// Component files of the home screen whose thumbnail was already requested this session.
+    pub requested_components: std::collections::BTreeSet<std::path::PathBuf>,
     /// Cut or copied elements of this document.
     pub clipboard: crate::clipboard::Clipboard,
+    /// The group being edited and the preview of the group being placed.
+    pub groups: crate::group_ui::Groups,
     /// Command of the views' zoom button (the last one chosen from its menu).
     pub zoom_default: crate::canvas::ZoomCommand,
     /// Value field open over a view (dimension values).
@@ -258,8 +348,13 @@ pub struct AppState {
     pub detail_component: crate::detail_component_ui::PlaceOptions,
     /// Options of the Callout tool (scale, drafting view pointed to).
     pub callout: crate::callout_ui::CalloutOptions,
+    /// The Interior Elevation tool makes a view per wall of the space
+    /// instead of four directions (see [`crate::interior_ui`]).
+    pub interior_walls: bool,
     /// The visual programming editor (see [`crate::graph_ui`]).
     pub graph: crate::graph_ui::GraphEditor,
+    /// The macro editor (see [`crate::macro_ui`]).
+    pub macro_editor: crate::macro_ui::MacroEditor,
     /// Selection seen last frame (see [`AppState::follow_selection`]).
     seen_selection: BTreeSet<ElementId>,
 }
@@ -267,6 +362,9 @@ pub struct AppState {
 impl AppState {
     pub fn new(doc: Document) -> Self {
         let mut session = Session::new(doc);
+        // Plugin commands that wait for an external program are driven by
+        // `plugin_job` every frame, behind its progress dialog.
+        session.set_blocking(false);
         session.sync();
         Self {
             session,
@@ -289,9 +387,12 @@ impl AppState {
             view3d: HashMap::new(),
             open_requests: Vec::new(),
             open_tabs: 0,
+            close_with_last_view: false,
             close_others_than: None,
+            tab_bar: Default::default(),
             dialogs: Dialogs::default(),
             ribbon_tab: RibbonTab::default(),
+            ribbon_tab_before: None,
             ribbon_collapsed: false,
             ribbon_peek: false,
             palette: None,
@@ -299,37 +400,50 @@ impl AppState {
             sheet_selection: None,
             section_selection: None,
             message: String::new(),
+            hint: StatusHint::default(),
             cursor: None,
             key_buffer: String::new(),
             typed: Default::default(),
             wall_height: 3.0,
+            hosted_sill: None,
             tool_system: cc_core::MeasurementSystem::Metric,
             wall_location_line: Default::default(),
             stair_layout: Default::default(),
             sweep: Default::default(),
             railing_host: Default::default(),
             ramp_layout: Default::default(),
-            wall_arc: false,
+            wall_mode: Default::default(),
+            wall_draw: Default::default(),
+            wall_shape: None,
+            ribbon_tab_before_tool: None,
+            ribbon_sketching: false,
             strip_arc: false,
             beam_arc: false,
             wall_top_level: None,
+            last_plan_level: None,
             quit_confirmed: false,
             textures_to_free: Vec::new(),
             generation: 0,
             show_home: false,
             project_open: true,
             recent: Vec::new(),
+            recent_components: Vec::new(),
             prefs: Default::default(),
             updates: Default::default(),
             plugins: Default::default(),
+            crafthouse: Default::default(),
+            plugin_catalog: Default::default(),
             site: None,
             thumbnail_jobs: Vec::new(),
             job: None,
             requested_samples: Default::default(),
+            requested_components: Default::default(),
             clipboard: Default::default(),
+            groups: Default::default(),
             zoom_default: Default::default(),
             seen_selection: Default::default(),
             graph: Default::default(),
+            macro_editor: Default::default(),
             value_edit: None,
             component_env: None,
             sketch: None,
@@ -339,11 +453,24 @@ impl AppState {
             detail_draw: None,
             detail_component: Default::default(),
             callout: Default::default(),
+            interior_walls: false,
         }
     }
 
-    /// Replace the document (new/open), resetting view state.
+    /// Replace the document (new/open), resetting view state. The plugins
+    /// hear `project_opened` for it.
     pub fn replace_document(&mut self, doc: Document) {
+        self.replace_document_with(doc, true);
+    }
+
+    /// Replace the document by the blank one behind the home screen after
+    /// closing a project: like [`AppState::replace_document`], but the
+    /// plugins hear no `project_opened` (no project was opened).
+    pub fn close_document(&mut self, doc: Document) {
+        self.replace_document_with(doc, false);
+    }
+
+    fn replace_document_with(&mut self, doc: Document, opened: bool) {
         let message = std::mem::take(&mut self.message);
         // Kept, as the tools' other sizes are reset to the metric defaults
         // (`follow_system` then sets them for the new project).
@@ -359,6 +486,7 @@ impl AppState {
         textures.append(&mut self.textures_to_free);
         let generation = self.generation + 1;
         let recent = std::mem::take(&mut self.recent);
+        let recent_components = std::mem::take(&mut self.recent_components);
         let updates = std::mem::take(&mut self.updates);
         let plugins = std::mem::take(&mut self.plugins);
         // The loaded plugins stay with the new document.
@@ -367,15 +495,26 @@ impl AppState {
         let ribbon_collapsed = self.ribbon_collapsed;
         let jobs = std::mem::take(&mut self.thumbnail_jobs);
         let requested = std::mem::take(&mut self.requested_samples);
+        let requested_components = std::mem::take(&mut self.requested_components);
+        // The macro editor keeps its text; the run was on the old document.
+        let mut macro_editor = std::mem::take(&mut self.macro_editor);
+        macro_editor.reset_run();
         *self = Self::new(doc);
         self.recent = recent;
+        self.recent_components = recent_components;
         self.updates = updates;
         self.plugins = plugins;
-        self.session.set_extension(extension);
+        if opened {
+            self.session.set_extension(extension);
+        } else {
+            self.session.set_extension_quietly(extension);
+        }
         self.prefs = prefs;
         self.ribbon_collapsed = ribbon_collapsed;
         self.thumbnail_jobs = jobs;
         self.requested_samples = requested;
+        self.requested_components = requested_components;
+        self.macro_editor = macro_editor;
         self.textures_to_free = textures;
         self.generation = generation;
         self.message = message;
@@ -431,6 +570,9 @@ impl AppState {
         }
         // Macros record and play steps on the active plan's level.
         self.session.set_active_level(self.active_level());
+        if let Some(level) = self.active_level() {
+            self.last_plan_level = Some(level);
+        }
         if self.session.sync() {
             let project = &self.session.doc.project;
             self.selection.retain(|id| project.elements.contains_key(id));
@@ -469,18 +611,28 @@ impl AppState {
     }
 
     /// Picking objects with the Select tool opens the Modify tab (drawing
-    /// tools, which select what they create, keep their tab).
+    /// tools, which select what they create, keep their tab); clearing the
+    /// selection goes back to the tab shown before, if Modify is still shown.
     pub fn follow_selection(&mut self) {
         if self.selection != self.seen_selection {
-            // Picking one member of a group picks the whole group.
-            if self.tool == Tool::Select {
+            // Picking one member of a group picks the whole group (in Edit Group, a member alone).
+            if self.tool == Tool::Select && crate::group_ui::editing(self).is_none() {
                 let whole = self.project().with_groups(self.selection.iter().copied());
                 if whole != self.selection {
                     self.selection = whole;
                 }
             }
-            if !self.selection.is_empty() && self.tool == Tool::Select {
+            if !self.selection.is_empty() && self.tool == Tool::Select && self.ribbon_tab != RibbonTab::Modify {
+                self.ribbon_tab_before = Some(self.ribbon_tab);
                 self.ribbon_tab = RibbonTab::Modify;
+            }
+            // A tool with its own Modify tab keeps it while it selects what it makes.
+            if self.selection.is_empty()
+                && !crate::ribbon::places(&self.tool)
+                && let Some(before) = self.ribbon_tab_before.take()
+                && self.ribbon_tab == RibbonTab::Modify
+            {
+                self.ribbon_tab = before;
             }
             self.seen_selection = self.selection.clone();
         }
@@ -493,7 +645,11 @@ impl AppState {
             self.tool,
             Tool::Wall { .. } | Tool::Grid { .. } | Tool::Move | Tool::Copy | Tool::Array | Tool::PushPull
         ) && self.interaction.anchor.is_some();
-        segment || self.typing_two_lengths()
+        // A spline wall's next point, from the last one.
+        let spline = matches!(self.tool, Tool::Wall { .. })
+            && self.wall_mode == crate::tools::WallMode::Spline
+            && !self.interaction.points.is_empty();
+        segment || spline || self.typing_two_lengths()
     }
 
     /// The tool takes two typed lengths (Tab switches between them): a door
@@ -523,14 +679,46 @@ impl AppState {
         // A profile's sketch dropped by another tool ends the manager's edits.
         crate::profiles_dialog::settle_abandoned(self);
         self.detail_draw = None;
+        self.wall_shape = None;
+        self.follow_tool(&tool);
         self.tool = tool;
+        self.hosted_sill = None;
         self.interaction = Interaction::default();
         self.typed.clear();
+    }
+
+    /// A tool with its own *Modify | Place* tab (see [`crate::ribbon::places`])
+    /// opens the Modify tab; when it ends, the tab shown before comes back
+    /// (if Modify is still shown).
+    fn follow_tool(&mut self, next: &Tool) {
+        let (was, will) = (crate::ribbon::places(&self.tool), crate::ribbon::places(next));
+        if will && !was {
+            if self.ribbon_tab != RibbonTab::Modify {
+                self.ribbon_tab_before_tool = Some(self.ribbon_tab);
+            }
+            self.ribbon_tab = RibbonTab::Modify;
+        } else if was
+            && !will
+            && let Some(before) = self.ribbon_tab_before_tool.take()
+            && self.ribbon_tab == RibbonTab::Modify
+        {
+            self.ribbon_tab = before;
+        }
     }
 
     /// Level of the active plan view, if the active view is a plan.
     pub fn active_level(&self) -> Option<LevelId> {
         self.active_view.and_then(|v| self.session.doc.project.view(v)).and_then(|v| v.level())
+    }
+
+    /// The level the tools that draw in a 3D view work on (issue #544): the
+    /// active plan's, else that of the plan view last active, else the
+    /// project's first level.
+    pub fn work_level(&self) -> Option<LevelId> {
+        let project = self.project();
+        self.active_level()
+            .or(self.last_plan_level.filter(|l| project.level(*l).is_some()))
+            .or_else(|| project.levels.first().map(|l| l.id))
     }
 
     pub fn delete_selection(&mut self) {
@@ -577,15 +765,21 @@ impl AppState {
             phase_demolished: None,
             design_option: None,
             paints: Vec::new(),
+            plugin_data: Default::default(),
         }
         .category();
         let id = self.session.doc.edit(name, |e| {
-            let mark =
-                if matches!(category, cc_core::Category::Door | cc_core::Category::Window | cc_core::Category::Niche) {
-                    e.project().next_mark(category)
-                } else {
-                    String::new()
-                };
+            let mark = if matches!(
+                category,
+                cc_core::Category::Door
+                    | cc_core::Category::Window
+                    | cc_core::Category::Niche
+                    | cc_core::Category::WallOpening
+            ) {
+                e.project().next_mark(category)
+            } else {
+                String::new()
+            };
             let id = ElementId(e.alloc_id());
             e.add_element(cc_core::Element {
                 id,
@@ -599,6 +793,7 @@ impl AppState {
                 phase_demolished: None,
                 design_option: None,
                 paints: Vec::new(),
+                plugin_data: Default::default(),
             })
         });
         self.selection = BTreeSet::from([id]);
@@ -623,11 +818,35 @@ impl AppState {
 mod tests {
     use super::*;
 
+    /// A hint shows while frames set it and goes with the first that does not.
+    #[test]
+    fn status_hints_last_while_set() {
+        let mut hint = StatusHint::default();
+        hint.begin_frame();
+        hint.set("Wall : Generic".into());
+        assert_eq!(hint.shown(), None, "the status bar was drawn before");
+        assert!(hint.end_frame(), "changed: one more frame");
+        assert_eq!(hint.shown(), Some("Wall : Generic"));
+        hint.begin_frame();
+        hint.set("Wall : Generic".into());
+        assert!(!hint.end_frame(), "the same: no repaint needed");
+        hint.begin_frame();
+        assert!(hint.end_frame());
+        assert_eq!(hint.shown(), None);
+    }
+
     #[test]
     fn selecting_objects_opens_the_modify_tab() {
         let doc = Document::new(crate::home::sample_project("casa_simples").unwrap());
         let mut state = AppState::new(doc);
         let wall = state.project().walls().next().map(|(e, _)| e.id).unwrap();
+        state.follow_selection();
+        assert_eq!(state.ribbon_tab, RibbonTab::Architecture);
+        state.selection.insert(wall);
+        state.follow_selection();
+        assert_eq!(state.ribbon_tab, RibbonTab::Modify);
+        // Clearing the selection goes back to the tab shown before.
+        state.selection.clear();
         state.follow_selection();
         assert_eq!(state.ribbon_tab, RibbonTab::Architecture);
         state.selection.insert(wall);

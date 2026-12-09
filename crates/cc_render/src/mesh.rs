@@ -29,6 +29,16 @@ impl Vertex {
     pub fn plain(pos: [f32; 3], normal: [f32; 3], color: [f32; 4]) -> Self {
         Self { pos, normal, color, fg: [0.0; 4], bg: [0.0; 4], tex: [0.0; 4], plane: [0.0; 2] }
     }
+
+    /// An end of an edge between two facets of a curved surface, whose
+    /// normals are `normal` and `other`: the edge shader (`vs_edge`) draws
+    /// it only where it is a silhouette, one facet turned to the eye and the
+    /// other away, as seen from the edge's `middle` (so both ends agree).
+    /// It reads `other` in `fg`, `middle` in `bg` and the mark in `tex.w`.
+    pub fn seam(pos: [f32; 3], middle: [f32; 3], normal: [f32; 3], other: [f32; 3], color: [f32; 4]) -> Self {
+        let wide = |v: [f32; 3]| [v[0], v[1], v[2], 0.0];
+        Self { fg: wide(other), bg: wide(middle), tex: [0.0, 0.0, 0.0, 1.0], ..Self::plain(pos, normal, color) }
+    }
 }
 
 /// GPU-ready triangles and edge lines.
@@ -41,6 +51,10 @@ pub struct SceneMesh {
     pub edges: Vec<Vertex>,
     /// Faces drawn without light (hidden line, consistent colors).
     pub unlit: bool,
+    /// Faces shaded grey by the light, as displayed (the shaded style: see
+    /// [`cc_core::VisualStyle::shaded_grey`]), a cast shadow's grey where
+    /// the sun does not reach them; else lit in their colors.
+    pub grey: bool,
     /// Where each solid part of the model sits in the buffers, in the order
     /// it was added (see [`SceneMesh::highlight`]); empty for meshes whose
     /// solids the selection does not change (analytical, rebar).
@@ -141,6 +155,23 @@ struct SolidTess {
     triangles: Vec<u32>,
     /// Outline segments (pairs of points) with their face's normal.
     edges: Vec<([f32; 3], [f32; 3])>,
+    /// The edges between the facets of its curved surfaces, each once: its
+    /// ends and the normals of the two facets. One is drawn only as a
+    /// silhouette (see [`Vertex::seam`]).
+    seams: Vec<[[f32; 3]; 4]>,
+}
+
+impl SolidTess {
+    /// The vertices of its edge lines in `color`: its outlines, then the
+    /// edges that show as silhouettes.
+    fn edge_vertices(&self, color: [f32; 4]) -> impl Iterator<Item = Vertex> + '_ {
+        let outlines = self.edges.iter().map(move |&(pos, normal)| Vertex::plain(pos, normal, color));
+        let seams = self.seams.iter().flat_map(move |&[a, b, normal, other]| {
+            let middle = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5];
+            [a, b].map(|pos| Vertex::seam(pos, middle, normal, other, color))
+        });
+        outlines.chain(seams)
+    }
 }
 
 /// The axes a texture is laid along on a face (moved to `cc_geom`, which the
@@ -165,6 +196,7 @@ impl Tessellation {
                 faces: Vec::new(),
                 triangles: Vec::new(),
                 edges: Vec::new(),
+                seams: Vec::new(),
             };
             // One part for the solid's own material, one per paint.
             let mut parts: Vec<SolidTess> = vec![part(solid.look())];
@@ -184,6 +216,8 @@ impl Tessellation {
             // Curved surfaces shade smoothly across their facets, and their
             // plane coordinates run on from one facet to the next.
             let shifts = facet_shifts(solid);
+            // Faces between the slices of one body are inside it.
+            let inner = solid.inner_faces();
             for (fi, (face, normals)) in solid.faces.iter().zip(solid.vertex_normals()).enumerate() {
                 let Some(s) = part_of.get(fi).and_then(|i| parts.get_mut(*i)) else { continue };
                 let (u, v) = plane_axes(face.normal);
@@ -196,6 +230,9 @@ impl Tessellation {
                         .zip(normals)
                         .map(|(p, n)| (p.as_vec3().to_array(), n.as_vec3().to_array(), [p.dot(u) + du, p.dot(v) + dv])),
                 );
+                if inner.get(fi) == Some(&true) {
+                    continue;
+                }
                 for [a, b, c] in face.triangulate() {
                     s.triangles.extend([start + a as u32, start + b as u32, start + c as u32]);
                 }
@@ -206,6 +243,16 @@ impl Tessellation {
                     for (a, b) in edges {
                         first.edges.push((a.as_vec3().to_array(), normal));
                         first.edges.push((b.as_vec3().to_array(), normal));
+                    }
+                }
+                // Each edge between smooth facets is listed by both: keep one.
+                for (face, seams) in solid.faces.iter().zip(solid.smooth_edges()) {
+                    let n = face.normal;
+                    for (a, b, other) in seams {
+                        if (n.x, n.y, n.z) < (other.x, other.y, other.z) {
+                            let p = |v: glam::DVec3| v.as_vec3().to_array();
+                            first.seams.push([p(a), p(b), p(n), p(other)]);
+                        }
                     }
                 }
             }
@@ -286,8 +333,9 @@ pub struct SolidStyle {
 }
 
 impl SceneMesh {
-    /// The model's solids; `style` gives each element's view graphics
-    /// (`None` hides it).
+    /// The model's solids in their materials' colors, lit (outside any
+    /// view's style: thumbnails); `style` gives each element's view
+    /// graphics (`None` hides it).
     pub fn build(
         tess: &Tessellation,
         selected: &BTreeSet<ElementId>,
@@ -296,21 +344,26 @@ impl SceneMesh {
         Self::build_at(tess, selected, style, cc_core::DetailLevel::Medium)
     }
 
-    /// [`SceneMesh::build`] for a view at `detail`: component pieces show at
-    /// the levels they are set for.
+    /// [`SceneMesh::build`] at `detail`: component pieces show at the
+    /// levels they are set for.
     pub fn build_at(
         tess: &Tessellation,
         selected: &BTreeSet<ElementId>,
         style: &mut dyn FnMut(ElementId) -> Option<SolidStyle>,
         detail: cc_core::DetailLevel,
     ) -> Self {
-        Self::build_styled(tess, selected, style, detail, cc_core::VisualStyle::Shaded)
+        // The consistent colors' faces, lit.
+        let mut mesh = Self::build_styled(tess, selected, style, detail, cc_core::VisualStyle::ConsistentColors);
+        mesh.unlit = false;
+        mesh
     }
 
-    /// [`SceneMesh::build_at`] in a visual style: the wireframe has only
-    /// edges, hidden line white unlit faces, consistent colors the faces'
-    /// colors unlit, textures the materials' appearance colors with their
-    /// surface patterns (view graphics' color overrides win over both).
+    /// The model's solids in a visual style, at `detail`: the wireframe has
+    /// only edges, hidden line white unlit faces, shaded white faces
+    /// greyed by the light (see [`SceneMesh::grey`]), consistent colors the
+    /// faces' colors unlit, textures the materials' appearance colors with
+    /// their surface patterns, lit (view graphics' color overrides win over
+    /// all of them).
     pub fn build_styled(
         tess: &Tessellation,
         selected: &BTreeSet<ElementId>,
@@ -333,13 +386,17 @@ impl SceneMesh {
         textures: &TextureSet,
     ) -> Self {
         use cc_core::VisualStyle as V;
-        let mut mesh = Self { unlit: matches!(visual, V::HiddenLine | V::ConsistentColors), ..Self::default() };
+        let mut mesh = Self {
+            unlit: matches!(visual, V::HiddenLine | V::ConsistentColors),
+            grey: visual == V::Shaded,
+            ..Self::default()
+        };
         let mut styles: std::collections::HashMap<ElementId, Option<SolidStyle>> = Default::default();
         for (part, solid) in tess.solids.iter().enumerate().filter(|(_, s)| s.detail.shows(detail)) {
             let Some(st) = *styles.entry(solid.element).or_insert_with(|| style(solid.element)) else { continue };
             let sel = selected.contains(&solid.element);
             let own = match visual {
-                V::HiddenLine => [255, 255, 255],
+                V::HiddenLine | V::Shaded => [255, 255, 255],
                 V::Textures => solid.look.appearance,
                 _ => solid.look.color,
             };
@@ -365,7 +422,7 @@ impl SceneMesh {
                 let textured = visual == V::Textures && st.color.is_none() && !st.halftone && !sel;
                 mesh.add_faces(solid, color, textured, textures);
             }
-            mesh.edges.extend(solid.edges.iter().map(|&(pos, normal)| Vertex::plain(pos, normal, edge_color)));
+            mesh.edges.extend(solid.edge_vertices(edge_color));
             mesh.spans.push(Span {
                 element: solid.element,
                 part,
@@ -393,7 +450,7 @@ impl SceneMesh {
             if !span.indices.is_empty() || !span.transparent.is_empty() {
                 mesh.add_faces(solid, color, false, &TextureSet::default());
             }
-            mesh.edges.extend(solid.edges.iter().map(|&(pos, normal)| Vertex::plain(pos, normal, SELECTED_EDGE)));
+            mesh.edges.extend(solid.edge_vertices(SELECTED_EDGE));
         }
         let shown = Shown {
             indices: complement(hidden.iter().map(|s| s.indices.clone())),
@@ -450,7 +507,7 @@ impl SceneMesh {
         let mut mesh = Self::faint(tess);
         member_lines(model, selected, false, &mut mesh.edges);
         for n in &model.nodes {
-            let color = if n.support { [0.05, 0.5, 0.1, 1.0] } else { [0.02, 0.02, 0.025, 1.0] };
+            let color = if n.support.is_some() { [0.05, 0.5, 0.1, 1.0] } else { [0.02, 0.02, 0.025, 1.0] };
             let r = 0.08;
             for d in [glam::DVec3::X, glam::DVec3::Y, glam::DVec3::Z] {
                 line(&mut mesh.edges, n.position - d * r, n.position + d * r, color);
@@ -511,7 +568,6 @@ fn member_lines(
         if only_selected && !sel {
             continue;
         }
-        let Some((a, b)) = model.line(m) else { continue };
         let color = if sel {
             SELECTED_EDGE
         } else if m.kind == cc_geom::analytical::MemberKind::Column {
@@ -519,13 +575,52 @@ fn member_lines(
         } else {
             [0.75, 0.08, 0.05, 1.0]
         };
-        line(edges, a, b, color);
+        // An arc member in short chords.
+        for w in model.points(m, cc_core::arc::ARC_STEP).windows(2) {
+            line(edges, w[0], w[1], color);
+        }
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// A round column, 1 m in radius and 4 m tall, of 24 smooth facets (no ends).
+    pub(crate) fn column() -> ModelGeometry {
+        use glam::DVec3;
+        let at = |k: usize, z: f64| {
+            let t = std::f64::consts::TAU * (k as f64 + 0.25) / 24.0;
+            DVec3::new(t.cos(), t.sin(), z)
+        };
+        let mut solid = cc_geom::Solid::new(ElementId(1), cc_core::Category::Column, [200, 200, 200]);
+        solid.add_polygons((0..24).map(|k| vec![at(k, 0.0), at(k + 1, 0.0), at(k + 1, 4.0), at(k, 4.0)]));
+        solid.smooth_curved(0);
+        ModelGeometry { solids: vec![solid], ..Default::default() }
+    }
+
+    /// The edges between the facets of a curved surface go to the edge
+    /// lines once each, marked as seams (drawn only as silhouettes), after
+    /// the outlines; a selection draws them too.
+    #[test]
+    fn curved_surfaces_carry_their_seams() {
+        let tess = Tessellation::new(&column());
+        let mesh = SceneMesh::build_plain(&tess, &BTreeSet::new());
+        let seams: Vec<&Vertex> = mesh.edges.iter().filter(|v| v.tex[3] > 0.5).collect();
+        assert_eq!(seams.len(), 24 * 2);
+        // The two rims are outlines.
+        assert_eq!(mesh.edges.len() - seams.len(), 24 * 2 * 2);
+        for pair in seams.chunks(2) {
+            let (a, b) = (pair[0], pair[1]);
+            // Both ends decide alike: the same middle and normals, which differ.
+            assert_eq!((a.bg, a.fg, a.normal), (b.bg, b.fg, b.normal));
+            assert_ne!([a.fg[0], a.fg[1], a.fg[2]], a.normal);
+            assert!((a.bg[2] - 2.0).abs() < 1e-6 && a.pos[2] != b.pos[2]);
+        }
+        let all: BTreeSet<ElementId> = [ElementId(1)].into();
+        let highlight = SceneMesh::highlight(&tess, &mesh.spans, &all);
+        assert_eq!(highlight.mesh.edges.len(), mesh.edges.len());
+    }
 
     #[test]
     fn transparent_materials_go_to_the_blended_pass() {
@@ -571,22 +666,33 @@ mod tests {
                 visual,
             )
         };
+        // Shaded: white faces greyed by the light, no patterns.
         let shaded = build(V::Shaded);
-        assert!(!shaded.unlit && shaded.vertices.iter().all(|v| v.fg[3] == 0.0));
+        assert!(!shaded.unlit && shaded.grey && shaded.vertices.iter().all(|v| v.fg[3] == 0.0));
+        assert!(shaded.vertices.iter().all(|v| v.color[..3] == [1.0, 1.0, 1.0]));
         // The wireframe: the same edges, no faces.
         let wire = build(V::Wireframe);
         assert!(wire.indices.is_empty() && wire.transparent_indices.is_empty());
         assert_eq!(wire.edges.len(), shaded.edges.len());
         // Hidden line: white, unlit faces.
         let hidden = build(V::HiddenLine);
-        assert!(hidden.unlit && hidden.vertices.iter().all(|v| v.color[..3] == [1.0, 1.0, 1.0]));
-        assert!(build(V::ConsistentColors).unlit);
+        assert!(hidden.unlit && !hidden.grey && hidden.vertices.iter().all(|v| v.color[..3] == [1.0, 1.0, 1.0]));
+        assert_eq!(hidden.edges.len(), shaded.edges.len());
+        let consistent = build(V::ConsistentColors);
+        assert!(consistent.unlit && !consistent.grey);
+        // Outside a view: the consistent colors, lit.
+        let plain = SceneMesh::build_plain(&tess, &BTreeSet::new());
+        assert!(!plain.unlit && !plain.grey);
+        assert_eq!(
+            drawn(&plain.vertices, plain.indices.iter().copied()),
+            drawn(&consistent.vertices, consistent.indices.iter().copied())
+        );
         // Textures: lit, the brick pattern (kind 8) in its color on the faces of
         // solids made of a material (most of them; door frames are not).
         let textured = build(V::Textures);
         let brick = cc_core::Pattern::ALL.iter().position(|p| *p == cc_core::Pattern::Brick).unwrap() as f32;
         let bricked: Vec<&Vertex> = textured.vertices.iter().filter(|v| v.fg[3] == brick).collect();
-        assert!(!textured.unlit && bricked.len() * 2 > textured.vertices.len(), "{}", bricked.len());
+        assert!(!textured.unlit && !textured.grey && bricked.len() * 2 > textured.vertices.len(), "{}", bricked.len());
         assert!(bricked.iter().all(|v| (v.fg[0] - srgb_to_linear(90)).abs() < 1e-6));
     }
 
@@ -642,11 +748,12 @@ mod tests {
         // Coordinates in repeats of 0.5 m, kept near zero per face.
         assert!(mapped.iter().all(|v| v.tex[0].abs() < 1e4 && v.tex[1].abs() < 1e4));
         assert!(mapped.iter().any(|v| v.tex[0].fract().abs() > 1e-3 || v.tex[0].abs() > 1.5));
-        // Shaded views do not texture; the painted face shows its paint's color.
-        assert!(build(V::Shaded).vertices.iter().all(|v| v.tex[2] == 0.0));
+        // Shaded views do not texture, nor show paints (white faces); in consistent
+        // colors the painted face shows its paint's color.
+        assert!(build(V::Shaded).vertices.iter().all(|v| v.tex[2] == 0.0 && v.color[..3] == [1.0; 3]));
         let c = paint.shading_color();
         let want = [srgb_to_linear(c[0]), srgb_to_linear(c[1]), srgb_to_linear(c[2])];
-        assert!(build(V::Shaded).vertices.iter().any(|v| v.color[..3] == want));
+        assert!(build(V::ConsistentColors).vertices.iter().any(|v| v.color[..3] == want));
     }
 
     /// The vertices of triangles or lines, sorted, to compare what two meshes draw.

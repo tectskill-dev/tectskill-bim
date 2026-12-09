@@ -38,6 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 phase_demolished: None,
                 design_option: None,
                 paints: Vec::new(),
+                plugin_data: Default::default(),
             })
         };
 
@@ -113,6 +114,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 height: 3.0,
                 top: up,
                 structural: true,
+                base_support: Default::default(),
             };
             add(e, column_t, "", ElementKind::Column(column));
         }
@@ -159,11 +161,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let mut grids_x = Vec::new();
         for (x, name) in [(0.0, "1"), (5.0, "2"), (9.0, "3")] {
-            let grid = Grid { start: DVec2::new(x, -1.5), end: DVec2::new(x, 7.5), name: name.into() };
+            let grid = Grid { start: DVec2::new(x, -1.5), end: DVec2::new(x, 7.5), name: name.into(), ends: None };
             grids_x.push((x, add(e, grid_t, "", ElementKind::Grid(grid))));
         }
         for (y, name) in [(0.0, "A"), (6.0, "B")] {
-            let grid = Grid { start: DVec2::new(-1.5, y), end: DVec2::new(10.5, y), name: name.into() };
+            let grid = Grid { start: DVec2::new(-1.5, y), end: DVec2::new(10.5, y), name: name.into(), ends: None };
             add(e, grid_t, "", ElementKind::Grid(grid));
         }
         let ground_plan = p
@@ -181,7 +183,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 e.project().dim_ref_at(grid, p)
             };
             let refs = [on_grid(e, a), on_grid(e, b)];
-            let dim = Dimension { view: ground_plan, a, b, offset, kind: Default::default(), refs };
+            let dim = Dimension { view: ground_plan, a, b, offset, kind: Default::default(), refs, locked: None };
             add(e, dim_t, "", ElementKind::Dimension(Box::new(dim)));
         }
 

@@ -8,7 +8,7 @@ use crate::{actions, canvas, dialogs, ribbon, schedule_ui, sheet, t, theme, view
 use cc_core::{Document, Project, ViewCategory, ViewId};
 use egui::{Event, Key, Modifiers, Ui, WidgetText};
 use egui_dock::tab_viewer::OnCloseResponse;
-use egui_dock::{DockArea, DockState, NodeIndex, TabViewer};
+use egui_dock::{DockArea, DockState, NodeIndex, Surface, SurfaceIndex, TabViewer, Tree};
 
 /// Command-line options.
 #[derive(Debug, Default, Clone)]
@@ -145,11 +145,20 @@ fn named_dock(views: &[ViewId]) -> DockState<ViewId> {
     dock
 }
 
-/// Active tab of the focused leaf, if any.
+/// Active tab of the focused leaf, if any. egui_dock's focus lookups panic
+/// when the focused surface has no tree, so the main surface always gets
+/// one back; and when the focus was left on a surface emptied by a drag (the
+/// only tab dragged into a floating window, #485), the first tab's leaf
+/// takes it.
 fn active_tab(dock: &mut DockState<ViewId>) -> Option<ViewId> {
-    // With no tabs left the main surface has no tree, and egui_dock's focus
-    // lookups panic on it, so only ask when a tab exists.
-    dock.iter_all_tabs().next()?;
+    if let Some(main @ Surface::Empty) = dock.get_surface_mut(SurfaceIndex::main()) {
+        *main = Surface::Main(Tree::new(Vec::new()));
+    }
+    if let Some((_, tab)) = dock.find_active_focused() {
+        return Some(*tab);
+    }
+    let first = dock.iter_all_tabs().next()?.0;
+    dock.set_focused_node_and_surface(first.node_path());
     dock.find_active_focused().map(|(_, tab)| *tab)
 }
 
@@ -190,7 +199,14 @@ impl TabViewer for Tabs<'_> {
         }
     }
 
+    /// Closing the last view closes the project (see [`sync_tabs`]): the tab
+    /// stays until then, so cancelling the question about unsaved changes
+    /// keeps the view open.
     fn on_close(&mut self, tab: &mut ViewId) -> OnCloseResponse {
+        if self.state.open_tabs <= 1 {
+            self.state.close_with_last_view = true;
+            return OnCloseResponse::Ignore;
+        }
         if let Some(v) = self.state.view3d.remove(tab) {
             self.state.textures_to_free.extend(v.texture);
         }
@@ -204,6 +220,11 @@ impl TabViewer for Tabs<'_> {
             self.state.close_others_than = Some(*tab);
             ui.close();
         }
+    }
+
+    /// Where the tab is, for scrolling it into view (`tab_list`).
+    fn on_tab_button(&mut self, tab: &mut ViewId, response: &egui::Response) {
+        self.state.tab_bar.tab_rects.insert(*tab, response.rect);
     }
 
     fn scroll_bars(&self, _tab: &ViewId) -> [bool; 2] {
@@ -221,10 +242,12 @@ impl ConstructApp {
 pub(crate) fn shortcuts(ctx: &egui::Context, state: &mut AppState) {
     let cmd = |i: &mut egui::InputState, k| i.consume_key(Modifiers::COMMAND, k);
     let cmd_shift = |i: &mut egui::InputState, k| i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, k);
+    // The macro editor's text keeps Ctrl+Z and Ctrl+Y for its own undo.
+    let text = ctx.memory(|m| m.has_focus(crate::macro_ui::editor_id()));
     let (undo, redo, save, save_as, open, new, close) = ctx.input_mut(|i| {
-        let redo = cmd(i, Key::Y) || cmd_shift(i, Key::Z);
+        let redo = !text && (cmd(i, Key::Y) || cmd_shift(i, Key::Z));
         let close = cmd(i, Key::W);
-        (cmd(i, Key::Z), redo, cmd(i, Key::S), cmd_shift(i, Key::S), cmd(i, Key::O), cmd(i, Key::N), close)
+        (!text && cmd(i, Key::Z), redo, cmd(i, Key::S), cmd_shift(i, Key::S), cmd(i, Key::O), cmd(i, Key::N), close)
     });
     // A file being read: the document must stay as it is until it is installed.
     if crate::jobs::busy(state) {
@@ -253,6 +276,11 @@ pub(crate) fn shortcuts(ctx: &egui::Context, state: &mut AppState) {
     if crate::graph_ui::keys(ctx, state, undo, redo, save, save_as) {
         return;
     }
+    // Over the macro editor, Save saves the macro and its keys step through it.
+    let (save, save_as) = match crate::macro_ui::keys(ctx, state, save, save_as) {
+        true => (false, false),
+        false => (save, save_as),
+    };
     if close {
         actions::guarded(state, PendingAction::Close);
     }
@@ -281,8 +309,9 @@ pub(crate) fn shortcuts(ctx: &egui::Context, state: &mut AppState) {
     // Space turns or flips the selection (tools use it for their own preview).
     if space && state.tool == Tool::Select && state.selection.is_empty() && crate::section_mark::flip(state) {
         // The selected section mark was flipped.
-    } else if space && state.tool == Tool::Select && crate::tools::rotate_selection(state) {
-        state.message = t!("msg-rotated");
+    } else if space && state.tool == Tool::Select {
+        // Turns components and columns, flips doors, windows and walls (the status bar says which).
+        crate::tools::rotate_selection(state);
     }
     // An open sketch has its own picks and selection.
     if state.sketch.is_some() {
@@ -319,20 +348,7 @@ pub(crate) fn shortcuts(ctx: &egui::Context, state: &mut AppState) {
         return;
     }
     if escape {
-        if !state.typed.is_empty() || state.typed.angle_active {
-            state.typed.clear();
-        } else if crate::detail_ui::escape(state) {
-            // The curve being drawn was dropped; the tool stays.
-        } else if !state.interaction.is_idle() {
-            state.interaction = Default::default();
-        } else if state.tool != Tool::Select {
-            state.set_tool(Tool::Select);
-        } else {
-            state.selection.clear();
-            state.sheet_selection = None;
-            state.section_selection = None;
-        }
-        state.key_buffer.clear();
+        escape_step(state);
     }
     if delete {
         match state.sheet_selection {
@@ -411,11 +427,19 @@ impl ConstructApp {
 
 impl eframe::App for ConstructApp {
     /// While a segment is drawn, Tab switches the typed field (length or
-    /// angle) instead of moving keyboard focus between widgets.
+    /// angle) instead of moving keyboard focus between widgets. Over a 2D
+    /// view with the Select tool, Tab and Shift+Tab step through the
+    /// elements under the pointer (see [`crate::preselect`]).
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        // Set again by the Select tool each frame the pointer is over a canvas.
+        let armed = self.state.interaction.tab.armed.take();
         let sketch = self.state.sketch.as_ref().is_some_and(|s| s.typing());
         let detail = crate::detail_ui::typing(&self.state);
-        if !(sketch || detail || self.state.typing_segment()) || ctx.memory(|m| m.focused().is_some()) {
+        let focused = ctx.memory(|m| m.focused().is_some());
+        if !(sketch || detail || self.state.typing_segment()) || focused {
+            let blocked = focused || ctx.memory(|m| m.top_modal_layer().is_some());
+            let steps = &mut self.state.interaction.tab.steps;
+            crate::preselect::take_tab(armed, steps, &mut raw_input.events, blocked);
             return;
         }
         let is_tab = |e: &Event| matches!(e, Event::Key { key: Key::Tab, .. });
@@ -449,6 +473,8 @@ impl eframe::App for ConstructApp {
 
     /// A clean exit: the changes were saved or discarded, so the copy goes.
     fn on_exit(&mut self) {
+        // A program a plugin command waits for is stopped with the app.
+        self.state.session.cancel_job();
         self.recovery.exit();
         // Update Now left the new version to start, or its installer to run.
         if let Some(next) = self.state.updates.on_exit.take() {
@@ -468,6 +494,7 @@ impl ConstructApp {
         self.state.updates.poll();
         crate::jobs::poll(&mut self.state);
         self.state.follow_selection();
+        self.state.hint.begin_frame();
         if !self.state.textures_to_free.is_empty()
             && let Some(rs) = frame.wgpu_render_state()
         {
@@ -477,7 +504,7 @@ impl ConstructApp {
             }
         }
         if let Some(rs) = frame.wgpu_render_state() {
-            crate::thumbnails::process(&mut self.state, rs);
+            crate::thumbnails::process(&mut self.state, rs, &ctx);
         }
         self.shortcuts(&ctx);
         crate::cad_ui::dropped_files(&ctx, &mut self.state);
@@ -488,13 +515,7 @@ impl ConstructApp {
         self.handle_close(&ctx);
         self.sync_dock();
 
-        let title = if self.state.project_open {
-            let dirty = if self.state.session.doc.is_dirty() { " *" } else { "" };
-            format!("TectSkill BIM — {}{dirty}", self.state.project().info.name)
-        } else {
-            "TectSkill BIM".to_string()
-        };
-        set_title(&ctx, &mut self.title, title);
+        set_title(&ctx, &mut self.title, crate::title_bar::title(&self.state));
 
         if self.state.show_home {
             crate::home::show(ui, &mut self.state);
@@ -502,6 +523,7 @@ impl ConstructApp {
             self.recovery.dialog(&ctx, &mut self.state);
             crate::palette::show(&ctx, &mut self.state);
             crate::jobs::show(&ctx, &mut self.state);
+            self.end_frame(&ctx);
             return;
         }
         let state = &mut self.state;
@@ -510,7 +532,7 @@ impl ConstructApp {
         egui::Panel::top("ribbon").frame(bar(PALETTE.panel, 6).stroke(egui::Stroke::new(1.0, PALETTE.border))).show(
             ui,
             |ui| {
-                if state.sketch.is_some() {
+                if env && state.sketch.is_some() {
                     crate::sketch_mode::ribbon(ui, state)
                 } else if env {
                     crate::component_env::ribbon(ui, state)
@@ -552,6 +574,22 @@ impl ConstructApp {
         } else {
             state.graph.hovered = false;
         }
+        // The macro editor, in the same place (never with the graph editor).
+        if state.macro_editor.open && !env {
+            egui::Panel::bottom("macro-editor")
+                .frame(
+                    egui::Frame::new()
+                        .fill(PALETTE.panel)
+                        .stroke(egui::Stroke::new(1.0, PALETTE.border))
+                        .inner_margin(egui::Margin::same(6)),
+                )
+                .resizable(true)
+                .default_size(320.0)
+                .size_range(160.0..=900.0)
+                .show(ui, |ui| crate::macro_ui::show(ui, state));
+        } else {
+            state.macro_editor.hovered = false;
+        }
         let render_state = frame.wgpu_render_state();
         let central = egui::Frame::new().fill(PALETTE.app_bg).inner_margin(egui::Margin::same(4));
         egui::CentralPanel::no_frame().frame(central).show(ui, |ui| {
@@ -566,30 +604,64 @@ impl ConstructApp {
             if self.dock.iter_all_tabs().next().is_none() {
                 ui.centered_and_justified(|ui| ui.label(t!("msg-no-views-open")));
             }
-            DockArea::new(&mut self.dock)
-                .style(theme::dock_style(ui.style()))
-                .show_leaf_collapse_buttons(false)
-                .show_leaf_close_all_buttons(false)
-                .show_inside(ui, &mut Tabs { state: &mut self.state, render_state });
+            show_views(ui, &mut self.dock, &mut self.state, render_state);
         });
         dialogs::show(&ctx, &mut self.state);
         self.recovery.dialog(&ctx, &mut self.state);
         crate::palette::show(&ctx, &mut self.state);
         crate::jobs::show(&ctx, &mut self.state);
+        self.end_frame(&ctx);
+    }
+
+    /// The frame's transient state settled: the status hint it set shown
+    /// next (one more frame when that changed), and Tab presses no canvas
+    /// took dropped rather than kept for a later frame.
+    fn end_frame(&mut self, ctx: &egui::Context) {
+        // Last, so the window edges stay above every other widget.
+        crate::title_bar::resize_edges(ctx);
+        self.state.interaction.tab.steps = 0;
+        if self.state.hint.end_frame() {
+            ctx.request_repaint();
+        }
     }
 }
 
+/// The view tabs, with the open views list at the right end of each tab bar
+/// (`tab_list`), which the bar's right margin keeps free.
+pub(crate) fn show_views(
+    ui: &mut Ui,
+    dock: &mut DockState<ViewId>,
+    state: &mut AppState,
+    render_state: Option<&egui_wgpu::RenderState>,
+) {
+    let mut style = theme::dock_style(ui.style());
+    style.tab_bar.inner_margin.right = style.tab_bar.inner_margin.right.saturating_add(crate::tab_list::BUTTON_WIDTH);
+    state.tab_bar.tab_rects.clear();
+    DockArea::new(dock)
+        .style(style.clone())
+        .show_leaf_collapse_buttons(false)
+        .show_leaf_close_all_buttons(false)
+        .show_inside(ui, &mut Tabs { state, render_state });
+    crate::tab_list::show(ui, dock, state, &style);
+}
+
 /// Bring the view tabs in step with the app: drop tabs of deleted views
-/// (and, after Close Inactive Views, all but one), open requested views,
-/// and record the active view and how many tabs are open.
-fn sync_tabs(dock: &mut DockState<ViewId>, state: &mut AppState) {
+/// (and, after Close Inactive Views, all but one, or those closed from a
+/// tab bar's list), open requested views, and record the active view and
+/// how many tabs are open.
+pub(crate) fn sync_tabs(dock: &mut DockState<ViewId>, state: &mut AppState) {
+    // The last view was closed: close the project, asking first when it has unsaved changes.
+    if std::mem::take(&mut state.close_with_last_view) {
+        actions::guarded(state, PendingAction::Close);
+    }
     // Drop tabs whose view no longer exists (deleted or undone).
     let project = &state.session.doc.project;
     // Close Inactive Views (or Close Other Views on a tab) keeps one tab.
     let only = state.close_others_than.take();
+    let closed = std::mem::take(&mut state.tab_bar.close);
     let mut removed = Vec::new();
-    dock.retain_tabs(|tab| {
-        let keep = project.views.contains_key(tab) && only.is_none_or(|v| v == *tab);
+    retain_tabs(dock, |tab| {
+        let keep = project.views.contains_key(tab) && only.is_none_or(|v| v == *tab) && !closed.contains(tab);
         if !keep {
             removed.push(*tab);
         }
@@ -615,9 +687,72 @@ fn sync_tabs(dock: &mut DockState<ViewId>, state: &mut AppState) {
             }
             None => dock.push_to_focused_leaf(id),
         }
+        // A tab past the end of a crowded bar is scrolled into view.
+        state.tab_bar.reveal = Some(id);
     }
     state.active_view = active_tab(dock);
     state.open_tabs = dock.iter_all_tabs().count();
+}
+
+/// Drop the tabs `keep` rejects, keeping each bar's active tab in front.
+/// egui_dock's `retain_tabs` leaves a bar's active index as it was: with a
+/// tab before it closed, the index points at another tab or past the end,
+/// and a bar whose index is past the end draws no view at all (#431). The
+/// active tab stays active; when it was closed, the tab now at its place
+/// (or the bar's last) takes over.
+///
+/// Tabs are pruned surface by surface, not with `DockState::retain_tabs`:
+/// that one turns an emptied main surface into one without a tree and
+/// shifts the indices of the windows after an emptied one, both of which
+/// leave the focus on a surface that egui_dock then panics on (#485).
+/// Emptied windows are removed with `remove_surface`, last first, which
+/// keeps the other indices and moves the focus to the main surface.
+fn retain_tabs(dock: &mut DockState<ViewId>, mut keep: impl FnMut(&mut ViewId) -> bool) {
+    let active: Vec<ViewId> =
+        dock.iter_leaves().filter_map(|(_, leaf)| leaf.tabs.get(leaf.active.0).copied()).collect();
+    let mut emptied = Vec::new();
+    for (index, surface) in dock.iter_surfaces_mut_indexed() {
+        if let Some(tree) = surface.node_tree_mut() {
+            tree.retain_tabs(&mut keep);
+            if tree.is_empty() && !index.is_main() {
+                emptied.push(index);
+            }
+        }
+    }
+    for index in emptied.into_iter().rev() {
+        dock.remove_surface(index);
+    }
+    for (_, leaf) in dock.iter_leaves_mut() {
+        let index = match leaf.tabs.iter().position(|tab| active.contains(tab)) {
+            Some(kept) => kept,
+            None => leaf.active.0.min(leaf.tabs.len().saturating_sub(1)),
+        };
+        leaf.active = egui_dock::TabIndex(index);
+    }
+}
+
+/// What one press of Esc does outside sketches and the component
+/// environment: drop a typed value, then what the tool is drawing, then the
+/// tool (back to Select), then the selection.
+pub(crate) fn escape_step(state: &mut AppState) {
+    if !state.typed.is_empty() || state.typed.angle_active {
+        state.typed.clear();
+    } else if crate::detail_ui::escape(state) || crate::wall_draw_ui::escape(state) {
+        // The curve being drawn was dropped; the tool stays.
+    } else if crate::tools::spline_wall_escape(state) {
+        // The spline wall being drawn was ended where it was.
+    } else if crate::modify::roof_join_escape(state) {
+        // Join Roof is back at its first pick.
+    } else if !state.interaction.is_idle() {
+        state.interaction = Default::default();
+    } else if state.tool != Tool::Select {
+        state.set_tool(Tool::Select);
+    } else {
+        state.selection.clear();
+        state.sheet_selection = None;
+        state.section_selection = None;
+    }
+    state.key_buffer.clear();
 }
 
 #[cfg(test)]
@@ -645,6 +780,17 @@ mod tests {
         assert_eq!(settle(&mut { every_frame }), None, "sending it every frame never settles");
     }
 
+    /// #498: the title names the open file, not the project's name.
+    #[test]
+    fn the_window_title_names_the_open_file() {
+        use crate::title_bar::window_title;
+        let path = std::path::Path::new("projetos/casa.ccad");
+        assert_eq!(window_title(Some(path), "Novo projeto", false), "TectSkill BIM — casa.ccad");
+        assert_eq!(window_title(Some(path), "Novo projeto", true), "TectSkill BIM — casa.ccad *");
+        // Not saved yet: the project's name.
+        assert_eq!(window_title(None, "Novo projeto", true), "TectSkill BIM — Novo projeto *");
+    }
+
     #[test]
     fn closing_the_last_tab_leaves_no_active_view() {
         let mut dock = DockState::new(vec![ViewId(1)]);
@@ -658,6 +804,75 @@ mod tests {
         // Opening a view again recreates the tree.
         dock.push_to_focused_leaf(ViewId(2));
         assert_eq!(active_tab(&mut dock), Some(ViewId(2)));
+    }
+
+    /// Dragging the only tab out of the main area into a floating window
+    /// left the main surface without a tree but still focused, and the next
+    /// focus lookup panicked (#485). The tab in the window stays the active
+    /// view, and closing it too leaves none.
+    #[test]
+    fn dragging_the_only_tab_into_a_window_keeps_it_active() {
+        let mut state = AppState::new(cc_core::Document::new(crate::home::sample_project("casa_simples").unwrap()));
+        state.project_open = true;
+        state.show_home = false;
+        let view = *state.project().views.keys().next().unwrap();
+        let mut dock = DockState::new(vec![view]);
+        sync_tabs(&mut dock, &mut state);
+        let path = dock.find_tab(&view).unwrap();
+        dock.set_focused_node_and_surface(path.node_path());
+        dock.detach_tab(path, egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0)));
+        for _ in 0..3 {
+            sync_tabs(&mut dock, &mut state);
+        }
+        assert_eq!((state.active_view, state.open_tabs), (Some(view), 1));
+        // Opening another view puts it next to the focused one.
+        let other = *state.project().views.keys().nth(1).unwrap();
+        state.open_view(other);
+        sync_tabs(&mut dock, &mut state);
+        assert_eq!((state.active_view, state.open_tabs), (Some(other), 2));
+        // Closing every tab leaves no active view and no panic.
+        state.tab_bar.close = vec![view, other];
+        sync_tabs(&mut dock, &mut state);
+        assert_eq!((state.active_view, state.open_tabs), (None, 0));
+        state.open_view(view);
+        sync_tabs(&mut dock, &mut state);
+        assert_eq!((state.active_view, state.open_tabs), (Some(view), 1));
+    }
+
+    /// Closing the last view closes the project and goes back to the home
+    /// screen; with unsaved changes it asks first and the view stays open.
+    /// A view closed while others are open only closes its tab.
+    #[test]
+    fn closing_the_last_view_closes_the_project() {
+        let mut state = AppState::new(cc_core::Document::new(crate::home::sample_project("casa_simples").unwrap()));
+        state.project_open = true;
+        state.show_home = false;
+        let views: Vec<ViewId> = state.project().views.keys().copied().take(2).collect();
+        let mut dock = DockState::new(vec![views[0], views[1]]);
+        sync_tabs(&mut dock, &mut state);
+        let mut tab = views[1];
+        let close = |state: &mut AppState, tab: &mut ViewId| Tabs { state, render_state: None }.on_close(tab);
+        assert!(matches!(close(&mut state, &mut tab), OnCloseResponse::Close), "another view is open");
+        dock.retain_tabs(|t| *t != views[1]);
+        sync_tabs(&mut dock, &mut state);
+        assert!(state.project_open && state.open_tabs == 1);
+
+        // Unsaved changes: the question is asked and the view stays.
+        let mut tab = views[0];
+        let upper = state.project().levels[1].id;
+        actions::delete_level(&mut state, upper);
+        assert!(state.session.doc.is_dirty());
+        assert!(matches!(close(&mut state, &mut tab), OnCloseResponse::Ignore));
+        sync_tabs(&mut dock, &mut state);
+        assert!(matches!(state.dialogs.confirm.take(), Some(PendingAction::Close)));
+        assert!(state.project_open && state.open_tabs == 1, "nothing closes before the answer");
+
+        // Nothing to save: the project closes at once.
+        state.session.doc.mark_saved();
+        assert!(matches!(close(&mut state, &mut tab), OnCloseResponse::Ignore));
+        sync_tabs(&mut dock, &mut state);
+        assert!(!state.project_open && state.show_home);
+        assert!(!state.close_with_last_view);
     }
 
     /// Close Inactive Views keeps the active tab only; Close Other Views on a

@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 /// as `element_get` shows them (merged: only the fields given change, e.g.
 /// `{"height": 2.8}` for a wall or `{"shape": {"Gable": {"slope": 0.5,
 /// "ridge_deg": 0}}}` for a roof). The edit is refused if it would leave the
-/// model invalid.
+/// model invalid, or if `params` names a field the element does not have.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ElementSet {
@@ -48,6 +48,11 @@ impl Command for ElementSet {
         let level = self.level.as_ref().map(|l| refs::level(p, l)).transpose()?;
         let type_id = self.type_ref.as_ref().map(|t| refs::type_of(p, element.category(), Some(t))).transpose()?;
         let kind = self.params.as_ref().map(|patch| patched(p, &element, patch, type_id)).transpose()?;
+        // A spline wall given another type alone: the curve must fit the new thickness.
+        if let (Some(t), None, cc_core::ElementKind::Wall(w)) = (type_id, &kind, &element.kind) {
+            super::wall_spline::check_wall(p, Some(id), t, w)?;
+            super::wall_slant::check_wall(p, Some(id), t, w)?;
+        }
         let hosted: Vec<_> = p.hosted_by(id).map(|h| h.id).collect();
         edit(s, t!("tx-modify"), |e| {
             if let Some(level) = level {
@@ -124,6 +129,15 @@ fn patched(
         cc_core::ElementKind::Wall(w) => {
             super::create::check_bulge(w.bulge)?;
             super::create::check_arc(p, type_id.unwrap_or(element.type_id), w)?;
+            super::wall_spline::check_wall(p, Some(element.id), type_id.unwrap_or(element.type_id), w)?;
+            super::wall_slant::check_wall(p, Some(element.id), type_id.unwrap_or(element.type_id), w)?;
+        }
+        // Doors, windows and niches stay out of spline walls.
+        cc_core::ElementKind::Door(h)
+        | cc_core::ElementKind::Window(h)
+        | cc_core::ElementKind::Niche(h)
+        | cc_core::ElementKind::WallOpening(h) => {
+            super::wall_spline::refuse(p, h.host, "doors, windows and niches are not placed in spline walls yet")?;
         }
         cc_core::ElementKind::Beam(b) => {
             super::create::check_bulge(b.bulge)?;
@@ -135,7 +149,16 @@ fn patched(
             }
             super::foundation::check_strip_arc(p, type_id.unwrap_or(element.type_id), &f.shape)?;
         }
-        cc_core::ElementKind::Roof(r) => super::create::check_roof_holes(r)?,
+        cc_core::ElementKind::Roof(r) => {
+            super::create::check_roof_holes(r)?;
+            super::create::check_roof_edges(r)?;
+            // A join set by hand: to another roof, with no loop (one that does not meet just stays inactive).
+            if let Some(to) = r.join_to
+                && !matches!(&element.kind, cc_core::ElementKind::Roof(old) if old.join_to == Some(to))
+            {
+                super::roof_join::check(p, element.id, to)?;
+            }
+        }
         cc_core::ElementKind::Floor(f) => super::create::check_openings(&f.boundary, &f.openings)?,
         cc_core::ElementKind::DetailLine(l) => {
             if let cc_core::ElementKind::DetailLine(old) = &element.kind {
@@ -166,6 +189,25 @@ fn patched(
             }
         }
         cc_core::ElementKind::Pile(pile) => super::piles::check(pile)?,
+        // Only a column's vertical bars are staggered; ties limited to faces the column has.
+        cc_core::ElementKind::Rebar(r) => {
+            if let cc_core::RebarLayout::Ties { faces, .. } = &r.layout
+                && !faces.is_empty()
+            {
+                super::rebar::check_tie_faces(p, r.host, faces)?;
+            }
+            if let Some(splice) = r.splice
+                && !splice.stagger.is_none()
+            {
+                let column = matches!(p.element(r.host).map(|h| &h.kind), Some(cc_core::ElementKind::Column(_)));
+                if !column || !matches!(r.layout, cc_core::RebarLayout::Longitudinal { .. }) {
+                    return Err(EngineError::invalid("a stagger goes with the vertical bars of a column"));
+                }
+                if splice.lengths_are_valid() {
+                    super::rebar::check_stagger(&splice)?;
+                }
+            }
+        }
         _ => {}
     }
     Ok(kind)

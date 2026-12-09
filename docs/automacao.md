@@ -41,7 +41,7 @@ ccad -p casa.ccad --save run element_set id=57 'params={"shape": {"Gable": {"slo
 
 Objetos se mesclam campo a campo; listas e valores simples substituem; `null` limpa um valor opcional. `material_set` e `units_set` (no formato de `material_get` e `units_get`) funcionam do mesmo jeito.
 
-**Gráficos das vistas.** O que uma vista mostra e como faz parte da vista: `view_graphics_get` lista a visibilidade e as sobreposições de cada categoria, os filtros aplicados e as sobreposições de elementos; `view_graphics_set` mostra ou oculta uma categoria e sobrepõe suas linhas em projeção e de corte (cor, espessura em mm de papel, padrão), preenchimentos de superfície e de corte (cor, padrão), meio-tom e transparência; `element_override_set` e `element_hide_in_view` fazem o mesmo para elementos numa vista. As sobreposições são objetos como `{"cut_lines": {"color": [255, 0, 0], "weight": 0.5, "pattern": "Dash"}, "cut_fill": {"pattern": "Solid", "color": [200, 200, 200]}, "halftone": true, "transparency": 0.4}` e se mesclam como `params` (`null` redefine um atributo, `reset: true` recomeça). Valem em plantas, plantas de forro, elevações, cortes, vistas 3D, folhas e exportações PDF/SVG.
+**Gráficos das vistas.** O que uma vista mostra e como faz parte da vista: `view_graphics_get` lista a visibilidade e as sobreposições de cada categoria, os filtros aplicados e as sobreposições de elementos; `view_graphics_set` mostra ou oculta uma categoria e sobrepõe suas linhas em projeção e de corte (cor, espessura em mm de papel, padrão), preenchimentos de superfície e de corte (cor, padrão), meio-tom e transparência; `element_override_set` e `element_hide_in_view` fazem o mesmo para elementos numa vista. As sobreposições são objetos como `{"cut_lines": {"color": [255, 0, 0], "weight": 0.5, "pattern": "Dash"}, "cut_fill": {"pattern": "Solid", "color": [200, 200, 200]}, "halftone": true, "transparency": 0.4}` e se mesclam como `params` (`null` redefine um atributo, `reset: true` recomeça). Valem em plantas, plantas de forro, elevações, cortes, vistas 3D, folhas e exportações PDF/SVG. As marcas que uma vista desenha de outras vistas têm categorias próprias, que só as mostram ou ocultam: `sectionmark` (marcas de corte nas plantas), `elevationmark` (marcas de elevação nas plantas) e `calloutmark` (chamadas de detalhe nas vistas onde estão); `element_hide_in_view` com o id de um corte, de uma elevação ou da vista de uma chamada oculta só essa marca nessa vista (`view_graphics_get` as lista em `hidden_marks`).
 
 ```sh
 ccad -p casa.ccad --save run view_graphics_set view=Térreo category=door visible=false
@@ -81,15 +81,17 @@ ccad -p casa.ccad --save run view_options_set view=Térreo set=Entrada option=Ma
 
 **Sistemas de medida.** Os parâmetros e resultados dos comandos são SI, quaisquer que sejam as unidades do projeto (metros, metros quadrados e cúbicos, graus, quilogramas; inclinações em porcentagem quando o comando diz), assim como os arquivos, o IFC e o DXF; `project_info` informa o `system`. O que um comando escreve como texto segue o projeto: num projeto imperial, os tipos que ele cria sob demanda recebem nomes e medidas em polegadas redondas (`Rampa 4'-0"`, `Rodapé 4"`, `Eletrocalha 8"×4"`, `Condutor Ø3/8"`, tipos de porta `2'-8" x 6'-8"`, perfis `I 8"x8"x1/4"x3/8"`; padrões como alturas de parede e de pavimento, cotas de tubos e dispositivos, quedas de esgoto, cobrimento de armaduras e curvas de nível também são imperiais, como diz a descrição de cada parâmetro), as mensagens de verificação (`stair_check`, `ramp_check`) escrevem polegadas e inclinações por 12, e as tabelas (`schedule_table`, `schedule_export_csv`) escrevem `lb` e `lb/ft` para pesos, polegadas para espessuras, diâmetros e espelhos, e cabeçalhos sem unidades métricas. As seções de condutores continuam em mm².
 
+Com `--lang ru` ou `CCAD_LANG=ru`, as medidas exibidas em tabelas, desenhos e exportações usam símbolos de unidades russos, como `мм`, `м²` e `м³`. O idioma controla a representação textual dessas grandezas.
+
 **Vistas de desenho.** `view_create` com `kind: "drafting"` cria uma vista 2D independente do modelo (categoria `drafting`, 1:10 a menos que `scale` diga outra coisa): ela não desenha a geometria do modelo, só os elementos colocados nela — `text_create`, `dimension_create` (e as formas em cadeia e ordenada), `cad_import` e `image_import` a aceitam como `view`. `view_get` mostra sua `scale` e `detail`, `view_set` os altera (ela não tem fase nem estilo visual) e `view_graphics_set` oculta ou sobrepõe suas categorias. Vai para folhas com `sheet_place_view` e é exportada com `view_export` (PNG, SVG, PDF, DXF) como as outras vistas; `view_delete` exclui o que foi desenhado nela.
 
-**Chamadas de detalhe e vistas de detalhe.** `callout_create` desenha uma chamada de detalhe numa planta, planta de forro, corte ou elevação (`parent`): `rect` são dois cantos opostos nas coordenadas de desenho da vista (metros; `y` é a altura em cortes e elevações). Ela cria uma vista de detalhe dessa região (chamada `Detalhe N` a menos que `name` diga outra coisa, na escala `scale`, por padrão uma escala usual cerca de cinco vezes maior que a da vista: 1:10 sob 1:50) do mesmo tipo da vista, que continua ligada ao modelo: segue o nível, a linha de corte ou a direção da vista mãe, mostra o modelo como ela (fase, nível de detalhe, estilo visual, gráficos) e é recortada pelo retângulo, e suas próprias linhas de detalhe, regiões, componentes de detalhe, textos e cotas são desenhados inteiros. Com `drafting`, a chamada aponta para essa vista de desenho existente (sem recorte; uma chamada por vista de desenho). A vista mãe desenha a chamada como um retângulo de cantos arredondados e uma marca: o número do detalhe na folha sobre o número da folha depois de colocado, senão a última palavra do nome sobre um traço. `view_get` mostra `crop` (`[[x mín, y mín], [x máx, y máx]]`) e `callout` (`parent`, `parent_name`, `rect`, `drafting`); `view_set` `crop` move ou redimensiona a chamada de uma vista de detalhe (são um só retângulo), recorta qualquer planta, corte ou elevação, ou com `null` volta a mostrar tudo (uma chamada precisa do seu retângulo); numa vista de desenho apontada por uma chamada, move essa chamada. `callouts_list` lista as chamadas desenhadas numa vista, `callout_remove` remove uma chamada e mantém a vista, `view_delete` de uma vista de detalhe remove sua chamada, e excluir a vista mãe deixa os detalhes como vistas recortadas comuns. As plantas não desenham a vista de detalhe de um corte ou elevação como outra marca de corte ou elevação. Arquivos cujas chamadas apontam para vistas inexistentes, ou cujos recortes não são retângulos válidos, são reparados ao abrir.
+**Chamadas de detalhe e vistas de detalhe.** `callout_create` desenha uma chamada de detalhe numa planta, planta de forro, corte ou elevação (`parent`): `rect` são dois cantos opostos nas coordenadas de desenho da vista (metros; `y` é a altura em cortes e elevações). Ela cria uma vista de detalhe dessa região (chamada `Detalhe N` a menos que `name` diga outra coisa, na escala `scale`, por padrão uma escala usual cerca de cinco vezes maior que a da vista: 1:10 sob 1:50) do mesmo tipo da vista, que continua ligada ao modelo: segue o nível, a linha de corte ou a direção da vista mãe, mostra o modelo como ela (fase, nível de detalhe, estilo visual, gráficos) e é recortada pelo retângulo, e suas próprias linhas de detalhe, regiões, componentes de detalhe, textos e cotas são desenhados inteiros. Com `drafting`, a chamada aponta para essa vista de desenho existente (sem recorte; uma chamada por vista de desenho). A vista mãe desenha a chamada como um retângulo de cantos arredondados e uma marca: o número do detalhe na folha sobre o número da folha depois de colocado, senão um traço sobre um traço. `view_get` mostra `crop` (`[[x mín, y mín], [x máx, y máx]]`) e `callout` (`parent`, `parent_name`, `rect`, `drafting`); `view_set` `crop` move ou redimensiona a chamada de uma vista de detalhe (são um só retângulo), recorta qualquer planta, corte ou elevação, ou com `null` volta a mostrar tudo (uma chamada precisa do seu retângulo); numa vista de desenho apontada por uma chamada, move essa chamada. `callouts_list` lista as chamadas desenhadas numa vista, `callout_remove` remove uma chamada e mantém a vista, `view_delete` de uma vista de detalhe remove sua chamada, e excluir a vista mãe deixa os detalhes como vistas recortadas comuns. As plantas não desenham a vista de detalhe de um corte ou elevação como outra marca de corte ou elevação. Arquivos cujas chamadas apontam para vistas inexistentes, ou cujos recortes não são retângulos válidos, são reparados ao abrir.
 
 ```sh
 ccad -p casa.ccad --save run callout_create parent="Térreo" rect=[[2,3],[5,6]] scale=20
 ```
 
-**Sol.** Plantas, plantas de forro, vistas 3D, elevações e cortes podem ter um sol: `view_set` `sun` recebe os campos a mudar (`null` o remove) e `view_get` os mostra com `derived`. `mode` é `still` (`date`, `time`), `single_day` (`date`, `from`, `to`, `sunrise_to_sunset`, `interval` de 15, 30 ou 45 minutos ou uma hora), `multi_day` (`from_date`, `to_date`, `from`, `to`, `sunrise_to_sunset`, `interval` também `day`, `week` ou `month`) ou `lighting` (`azimuth`, `altitude`, `relative_to_view`); todo modo tem `frame` (o quadro do estudo mostrado), `show_path`, `shadows` e `ground` (o nível que recebe as sombras). Datas são `AAAA-MM-DD` e horas `HH:MM`, locais do terreno; outro modo começa dos seus valores padrão e mantém a data, e um campo que o modo não tem é recusado. `derived` dá o azimute (horário a partir do norte verdadeiro) e a altura do quadro atual, sua data e hora, o nascer e o pôr do sol, o número de quadros e se o projeto tem localização (senão, o equador em Greenwich). `sun_position` responde para uma vista ou para qualquer `date` e `time` (opcionalmente em outra `latitude`, `longitude` e `utc_offset`), `sun_frames` lista os quadros de um estudo. Predefinições com nome guardam um modo: `sun_preset_save` (de uma `view` ou de um `sun`; `replace` para sobrescrever), `sun_presets_list`, `sun_preset_rename`, `sun_preset_delete`, e uma vista toma uma com `"sun": {"preset": "Verão"}`. `site_set` `utc_offset` define o fuso horário em relação ao UTC (horas, de -12 a 14; `null` para o fuso nominal da longitude, mostrado em `utc_offset_used`).
+**Sol.** Plantas, plantas de forro, vistas 3D, elevações e cortes podem ter um sol: `view_set` `sun` recebe os campos a mudar (`null` o remove) e `view_get` os mostra com `derived`. `mode` é `still` (`date`, `time`), `single_day` (`date`, `from`, `to`, `sunrise_to_sunset`, `interval` de 15, 30 ou 45 minutos ou uma hora), `multi_day` (`from_date`, `to_date`, `from`, `to`, `sunrise_to_sunset`, `interval` também `day`, `week` ou `month`) ou `lighting` (`azimuth`, `altitude`, `relative_to_view`), e `conventional` põe o sol do desenho de fachadas, um `lighting` relativo à vista com azimute 225 e altura atan(1/√2) ≈ 35,26, cujos raios seguem a diagonal de um cubo por cima do ombro esquerdo de quem olha, então a sombra cai para baixo e para a direita tanto quanto o que a projeta avança (`view_get` o mostra como `lighting` com `derived.conventional`); todo modo tem `frame` (o quadro do estudo mostrado), `show_path`, `shadows` e `ground` (o nível que recebe as sombras). As sombras são desenhadas nas vistas 3D e, nos estilos visuais `shaded`, `consistent_colors` e `textures`, nas plantas, elevações e cortes, então `view_export` e as pranchas as levam (a planta baixa as projeta a partir do modelo inteiro, o corte a partir do que está além da sua linha, nenhum dos dois sobre o que é interno; as plantas de forro não as desenham). Datas são `AAAA-MM-DD` e horas `HH:MM`, locais do terreno; outro modo começa dos seus valores padrão e mantém a data, e um campo que o modo não tem é recusado. `derived` dá o azimute (horário a partir do norte verdadeiro) e a altura do quadro atual, sua data e hora, o nascer e o pôr do sol, o número de quadros e se o projeto tem localização (senão, o equador em Greenwich). `sun_position` responde para uma vista ou para qualquer `date` e `time` (opcionalmente em outra `latitude`, `longitude` e `utc_offset`), `sun_frames` lista os quadros de um estudo. `view_set` `shading` muda como essas vistas sombreiam as faces e projetam sombras nos estilos `shaded`, `consistent_colors` e `textures` (2D e 3D, não em `view_render`): `ambient`, a luz das faces viradas para longe da luz (de 0,3 a 1, padrão 0,6), e `shadow`, o quanto as sombras projetadas são escuras (de 0, nenhuma, a 1, preta; padrão 0,55; o cinza de uma sombra no estilo sombreado é `1 - shadow`); `view_get` o mostra (`null` nas vistas que não aceitam sol). Predefinições com nome guardam um modo: `sun_preset_save` (de uma `view` ou de um `sun`; `replace` para sobrescrever), `sun_presets_list`, `sun_preset_rename`, `sun_preset_delete`, e uma vista toma uma com `"sun": {"preset": "Verão"}`. `site_set` `utc_offset` define o fuso horário em relação ao UTC (horas, de -12 a 14; `null` para o fuso nominal da longitude, mostrado em `utc_offset_used`).
 
 ```sh
 ccad -p casa.ccad --save run view_set view="3D 1" 'sun={"mode":"single_day","date":"2026-12-21","interval":"minutes_30","shadows":true}'
@@ -139,6 +141,8 @@ ccad -p casa.ccad --save run cad_explode id=120
 | `io` | falha ao ler ou gravar um arquivo |
 | `internal` | um defeito; o projeto fica como estava |
 | `script` | um script ou plugin Lua falhou: erro de sintaxe ou de execução, ou um limite atingido |
+| `pending` | um comando de plugin continua em segundo plano, esperando um programa externo (só numa sessão que não bloqueia, veja [Programas externos](#programas-externos)) |
+| `cancelled` | um comando de plugin que esperava um programa externo foi cancelado; o que ele fez foi desfeito |
 
 ## Linha de comando: `ccad`
 
@@ -163,7 +167,7 @@ ccad [opções] mcp                  serve os comandos por MCP (stdio)
 --plugins <pasta>         carrega o plugin da <pasta>, ou cada plugin das suas
                           subpastas (pode repetir)
 --lang <código>           idioma dos nomes padrão e mensagens (também CCAD_LANG):
-                          en, pt-BR, es, fr, de, it, lo, pl, uk-UA, zh-TW, zh-CN ou ja
+                          en, pt-BR, es, fr, de, it, lo, pl, uk-UA, ru, zh-TW, zh-CN ou ja
 ```
 
 Os argumentos de `run` podem ser um objeto JSON, `@arquivo.json`, `-` (entrada padrão) ou pares `chave=valor`, cujos valores são lidos como JSON quando possível e como texto caso contrário:
@@ -177,7 +181,10 @@ ccad -p modelo.ifc --save-as modelo.ccad run project_info          # importa um 
 ccad -p casa.ccad run sheet_export sheet=A101 path=a101.pdf
 ccad -p casa.ccad run view_export view="Corte 1" path=corte.png dpi=300     # qualquer vista em PNG, SVG ou PDF
 ccad -p casa.ccad run view_export view="Térreo" path=terreo.dxf             # ou em DXF, em tamanho real em mm
+ccad -p casa.ccad run view_export view="Sul" path=sul.dxf hidden_lines=false   # uma elevação como exibida
 ```
+
+O DXF de uma elevação, corte ou vista 3D traz as suas linhas visíveis: as linhas escondidas atrás de superfícies opacas são removidas, os preenchimentos das superfícies (sombreamento) ficam de fora e as linhas são unidas em polilinhas, enquanto preenchimentos de corte, regiões e textos ficam; o resultado diz `"hidden_lines": true`. `hidden_lines=false` grava as primitivas do desenho como exibidas, e `hidden_lines=true` limpa também uma planta ou outra vista. Uma vista grande demais para limpar é gravada como exibida, com `"hidden_lines": false` e um `warning`.
 
 Os resultados saem como JSON na saída padrão. Erros vão para a saída de erro como JSON, com código de saída 1; erros de uso saem com 2. Sem `--save` ou `--save-as`, o arquivo do projeto não muda.
 
@@ -209,7 +216,7 @@ ccad --save-as casa.ccad script examples/small_house.ccmacro
 
 ### Contornos desenhados com curvas
 
-Pisos, forros, telhados, radiers e massas recebem o contorno como `curves` em vez de pontos: linhas, arcos (por `bulge` ou por um ponto `through` por onde passam), círculos, elipses (inteiras ou parte delas), retângulos e polígonos regulares (estes dois viram linhas). Laços dentro do contorno são aberturas de pisos e telhados. O elemento guarda as curvas: `sketch_get` as devolve (ou linhas ao longo do contorno de um elemento desenhado por pontos) e `sketch_set` desenha o contorno de novo; mover, girar e espelhar o elemento leva as curvas junto, e editar diretamente os pontos do contorno as descarta.
+Pisos, forros, telhados, radiers e massas recebem o contorno como `curves` em vez de pontos: linhas, arcos (por `bulge` ou por um ponto `through` por onde passam), círculos, elipses (inteiras ou parte delas), splines (`through` pelos pontos dados, `closed` fechada de volta ao primeiro, ou pelos pontos de controle `control` dos seus segmentos de Bézier cúbica, `p0, c1, c2, p1…`, como `sketch_get` as devolve), retângulos e polígonos regulares (estes dois viram linhas). Peças de componente também aceitam splines: o `bezier` de um ponto do perfil (`u1`, `v1`, `u2`, `v2`) faz do segmento até o ponto seguinte uma curva de Bézier cúbica com essas duas alças. Laços dentro do contorno são aberturas de pisos e telhados. O elemento guarda as curvas: `sketch_get` as devolve (ou linhas ao longo do contorno de um elemento desenhado por pontos) e `sketch_set` desenha o contorno de novo; mover, girar e espelhar o elemento leva as curvas junto, e editar diretamente os pontos do contorno as descarta.
 
 ```text
 {"command": "mass_create", "args": {"curves": [{"kind": "circle", "center": [0, 0], "radius": 5}], "height": 9}}
@@ -239,6 +246,63 @@ Uma cortina de vidro é uma parede cujo tipo tem uma grade de cortina em vez de 
 {"command": "wall_create", "args": {"start": [2, 0], "end": [6, 0], "type": "Vitrine", "height": 2.8}}
 ```
 
+### Séries de tubos
+
+Uma série de tubos é uma linha de produtos: suas bitolas (diâmetro externo, parede e diâmetro interno) e as conexões vendidas para ela com suas dimensões. `pipe_catalog` lista as 22 séries embutidas (Brasil, Europa, EUA) ou, com `series`, as linhas de uma série em milímetros. `pipe_series_import` copia para o projeto uma série embutida (`code`) ou um arquivo de série (`path` ou `text`, JSON em milímetros como `pipe_series_export` o escreve); `on_clash` (`skip`, `replace`, `rename`) resolve um código que o projeto já tem, e `sizes` (`["all"]` ou rótulos) também cria os tipos de tubo, com o nome da série e da bitola. `pipe_type_create` cria um tipo de uma linha, importando uma série embutida quando preciso. Um tipo de uma série mantém o diâmetro externo da linha (`type_set` aceita `series` e `size`; `series` nulo o deixa livre), e o dimensionamento usa o diâmetro interno da linha: `mep_sizing` dá a cada trecho de uma série a bitola (`size`) necessária, e `mep_size_apply` o mantém na sua série, criando o tipo que faltar. `pipe_series_delete` recusa uma série em uso, a menos que `detach`. Os tipos de tubo dos modelos são bitolas de séries, e os tubos de modelo de projetos antigos são ligados a elas ao abrir.
+
+Onde tubos de uma série se encontram, a conexão é casada com as conexões vendidas para essa série: um joelho pega o ângulo de catálogo mais próximo (até 7,5°), um tê ou uma junção (ramal a 45° do trecho principal) as bitolas do trecho e do ramal, uma luva ou uma redução as suas bitolas. Um tê de redução que a série não vende vira um tê mais reduções no ramal, e uma redução que pula bitolas uma cadeia de até três reduções (`status: composite`, com as peças em `pieces`); uma conexão sem linha (um joelho de 60°, uma bitola que a série não tem) fica `missing`, com o motivo em `reason`. `mep_fittings` lista cada uma com o nome (`name`, "Joelho 90° PVC soldável 25 mm"), `series`, `size` e `size2`, e conta as que faltam. As conexões casadas são desenhadas em 3D com as dimensões do catálogo (regras sobre o diâmetro externo onde falta um valor), seus comprimentos de encaixe saem do comprimento de corte dos tubos (`cut_length` em `element_get`, e o campo `CutLength` das tabelas de tubos, ao lado de `Series`, `Size` e `InsideDiameter`), e a exportação IFC tipa cada uma por um `IfcPipeFittingType` por linha do catálogo; os tipos de segmento de tubo levam o conjunto de propriedades `ConstructCAD_PipeSeries`.
+
+```text
+{"command": "pipe_series_import", "args": {"code": "BR-PVC-SOLD", "sizes": ["40 mm", "50 mm"]}}
+{"command": "pipe_type_create", "args": {"series": "BR-COBRE-E", "size": "22 mm"}}
+{"command": "type_set", "args": {"type": "Tubo PVC soldável 40 mm", "params": {"size": "60 mm"}}}
+```
+
+### Perfis de parede
+
+Uma parede reta pode ter um perfil de elevação: o contorno da sua face desenhado no seu próprio plano de elevação, `[u, z]` em metros ao longo da sua linha de localização a partir do início e acima da sua base, de modo que a base e o topo não precisam ser horizontais (um topo que acompanha um terreno inclinado, uma base em degraus, uma empena, um topo em arco). `wall_profile_set` recebe o contorno como `curves` (como nos esboços) ou `points`; ele deve ser um único laço fechado que não se cruza e que uma linha vertical cruza no máximo duas vezes (uma linha de base e uma de topo ao longo da parede, com extremidades e degraus verticais), sem furos, no máximo 100 m abaixo ou 1000 m acima da sua base. Ele pode parar antes das extremidades da parede (a parede fica só com aquele trecho) ou passar delas, no máximo 100 m: o corpo da parede então continua ao longo da sua linha até onde o perfil vai, e uma extremidade antes da qual o perfil para ou da qual ele passa não se une a outra parede. `wall_profile_slope` define uma base e um topo retos de uma extremidade à outra (`top_start`, `top_end`, `base_start`, `base_end`, alturas acima da base; por padrão a base em 0 e o topo na altura da parede), e `wall_profile_remove` retira o perfil. `wall_create` também aceita `profile` com curvas, e `sketch_get` / `sketch_set` leem e desenham o perfil de uma parede (`sketch_get` devolve o retângulo do seu comprimento e altura quando ela não tem perfil). A altura e a restrição de topo da parede continuam sendo a sua caixa nominal; o seu corpo, volume, plantas (cortada só onde o plano passa por ela), elevações, cortes, vistas 3D, área nas tabelas e IFC seguem o perfil. Portas, janelas e nichos que não ficam dentro dele ficam fora da parede. Quando o comprimento da parede muda, o perfil fica onde está ao longo da parede, é cortado nas extremidades da parede e acompanha uma extremidade que alcançava quando a parede cresce para aquele lado; o que passa de uma extremidade acompanha essa extremidade (esticado quando a parede cresce; o que a extremidade ultrapassa quando ela encolhe fica de fora); um espelhamento o percorre ao contrário e uma divisão o divide. Paredes em arco, cortinas de vidro, paredes presas a um telhado e paredes com enquadramento (light steel ou madeira) não aceitam perfil. `element_get` o mostra em `params.profile`, com `area`, `min_z`, `max_z`, `start` e `end` em `derived.profile`.
+
+```text
+{"command": "wall_profile_slope", "args": {"wall": 12, "top_start": 3.0, "top_end": 1.2}}
+{"command": "wall_profile_set", "args": {"wall": 13, "points": [[0, 0], [6, 0], [6, 3], [3, 4.5], [0, 3]]}}
+```
+
+### Extensões das camadas
+
+Cada camada de um tipo de parede pode ter uma extensão vertical própria: `base_offset`, em metros a partir da base da parede em cada ponto ao longo dela (positivo começa mais acima, um isolamento acima do terreno; negativo desce abaixo dela, um núcleo que entra na fundação; dentro de ±100 m), e `height`, em metros a partir da base da própria camada (de 0,001 a 1000; null ou ausente: até o topo da parede). Uma camada nunca passa do topo da parede e, onde não lhe resta altura, não existe. Elas vão em `type_set` com a lista `layers` inteira como `type_get` a mostra (extensões padrão não aparecem); pisos e telhados não as aceitam. O corpo da parede fica em degraus ao longo da espessura, as plantas cortam cada camada na sua própria altura, as aberturas cortam todas as camadas que atravessam, e o volume da parede é a soma das suas camadas; `element_get` lista, em `derived.layers`, o `material`, a `thickness`, o `volume`, a `base` mais baixa e o `top` mais alto de cada camada acima da base da parede. Uniões, ambientes e as portas que a parede hospeda continuam vendo a parede inteira.
+
+```text
+{"command": "type_set", "args": {"type": "Isolada", "params": {"layers": [
+  {"material": "EPS", "thickness": 0.05, "function": "Insulation", "base_offset": 1.0},
+  {"material": "Concreto", "thickness": 0.2, "function": "Structure", "base_offset": -0.5},
+  {"material": "Reboco", "thickness": 0.02, "function": "Finish", "height": 2.4}]}}}
+```
+
+### Paredes em spline
+
+Uma parede pode seguir uma spline, uma curva suave de forma livre, em vez de uma reta ou de um arco (primeira etapa do recurso). `wall_create` desenha uma de `start` a `end` passando pelos pontos de `through` entre eles (no máximo 63: a curva passa por cada um, com as tangentes tiradas dos vizinhos), ou pelos pontos de controle (`control`) dos seus segmentos de Bézier cúbicos (`p0, c1, c2, p1, c1, c2, p2…`, 3n + 1 pontos para n segmentos, no máximo 64, o primeiro sendo `start` e o último `end`), como `element_get` os mostra em `params.spline.control`. A curva é a linha de localização da parede, então `location_line` desloca o corpo em relação a ela como nas outras paredes. Ela precisa ser aberta e ter pelo menos 5 cm, manter a direção onde os segmentos se unem (um canto pede duas paredes), deixar à face de dentro de cada curva um raio de pelo menos 5 cm (a curva não pode fechar mais do que meia parede, medida a partir da linha de localização, mais isso) e não cruzar a si mesma; uma curva que não atende é recusada com o motivo e o ponto.
+
+`element_get` dá `derived.length` ao longo do eixo do corpo e, em `derived.spline`, o número de segmentos (`segments`), o menor raio de curvatura da linha de localização (`min_radius`), o menor raio que sobra para uma face por dentro de uma curva (`face_radius`) e os nós (`knots`) onde os segmentos se unem. `element_set` altera `params.spline.control` (`"spline": null` deixa a parede reta entre as extremidades, e uma parede reta aceita uma spline); mover só uma extremidade (`params.end`) leva junto o nó e a alça dessa extremidade. Mover, girar, espelhar, copiar e excluir funcionam como em qualquer parede; `element_split` divide a curva no ponto indicado e `element_offset` cria uma parede em spline ao lado (tão próxima quanto uma spline acompanha outra).
+
+O corpo segue a curva em cordas a no máximo 0,5 mm dela: as plantas desenham o corte com as camadas ao longo dela em todos os níveis de detalhe, elevações, cortes e vistas 3D mostram as faces curvas, os ambientes são delimitados por ela, as cotas se prendem às suas faces e as tabelas dão comprimento, área e volume. As extremidades se unem a outras paredes como as de uma parede reta com a direção que a curva tem ali (cantos e encontros em T, exatos nas faces curvas), e outras paredes podem terminar no seu lado curvo.
+
+Ainda não há, e os comandos recusam: portas, janelas e nichos em parede em spline, topo anexado (`wall_attach`), perfil de elevação, tipo de parede cortina, armadura, estrutura (framing), e aparar, estender e alinhar (a ela ou ela mesma); `strip_footings_under_walls` a deixa de fora. A exportação IFC grava a parede em spline como um `IfcWall` cujo corpo é uma casca fechada de facetas, com o conjunto de camadas do seu tipo e sem eixo; ao importar esse arquivo ela volta como um componente com a mesma forma.
+
+```text
+{"command": "wall_create", "args": {"start": [0, 0], "end": [9, 0.5], "through": [[3, 1.5], [6, -1]], "height": 2.8}}
+{"command": "wall_create", "args": {"start": [0, 4], "end": [6, 4], "control": [[0, 4], [1, 4], [2, 5], [3, 4], [4, 3], [5, 4], [6, 4]]}}
+{"command": "element_set", "args": {"id": 14, "params": {"spline": {"control": [[0, 0], [2, 2], [5, 2], [7, 0]]}}}}
+```
+
+### União de telhados
+
+Uma ala transversal ou um avanço é unido ao telhado que encontra com `roof_join` (`roof`, a ala; `to`, o telhado principal): a ponta da ala avança sobre o telhado principal, ou é cortada, até encontrar a superfície dele, formando águas-furtadas (rincões), e o telhado principal é cortado debaixo dela. A ala encontra o telhado principal pelas arestas que estão sobre ele, ou através de um vão para o qual a sua aresta mais próxima está voltada (não mais longe do que a ala é larga ou comprida); quando as arestas ao lado dessa ponta são beirais inclinados (uma ala de duas águas com a cumeeira correndo para o telhado principal, ou uma ala de quatro águas, que ganha uma empena ali), a ponta avança, senão é só cortada. Uma ala mais baixa que o telhado principal o encontra mais acima na água; uma mais alta avança em nível até o telhado principal subir até os seus beirais. Cadeias (um avanço sobre uma ala sobre um telhado principal) e várias alas sobre um telhado funcionam. A união permanece quando qualquer dos telhados muda, e é recusada quando os telhados não se encontram, para um telhado unido a si mesmo ou quando fecharia um ciclo. Paredes presas a qualquer dos telhados acompanham os dois; áreas, telhas, estrutura, tabelas e IFC contam cada parte uma vez. `element_get` traz `derived.join` (`to`, `active`, `issue` quando a união não faz nada, os rincões em `valleys` e o seu comprimento em `valley_length`, e `cut_by`, as alas que cortam um telhado principal), e `roof_check` aponta uma união que não faz nada. `roof_unjoin` volta a construir os dois como desenhados; apagar o telhado principal libera as suas alas.
+
+```text
+{"command": "roof_join", "args": {"roof": 21, "to": 12}}
+{"command": "roof_unjoin", "args": {"roof": 21}}
+```
+
 ### Eletrocalhas e registros
 
 `cable_tray_create` desenha um trecho de eletrocalha como `conduit_create` (com `circuits`, `offset`, `end_offset`); um projeto sem tipo de eletrocalha ganha um (200 × 100 mm, leito), e `cable_tray_type_create` cria outros (`width`, `height`, `style`: `ladder`, `solid_bottom` ou `perforated`). Eletrocalhas só se ligam a outras eletrocalhas, e as curvas e tês entre elas aparecem em `mep_fittings`. `valve_place` coloca um registro num tubo, num `point` perto dele ou a uma `distance` ao longo dele, de um `type` ou de uma função `kind` (`gate`, `ball`, `check`, `globe`; um tipo dessa função é criado quando não há); `valve_type_create` cria tipos de várias funções (`kinds`) de uma vez. O registro tem o diâmetro e o sistema do seu tubo, é um nó da rede e acompanha o tubo; `element_get` mostra `derived.point`, `kind` e `diameter`, e `element_set` o desloca ao longo do tubo (`params.at`).
@@ -265,7 +329,7 @@ Uma cortina de vidro é uma parede cujo tipo tem uma grade de cortina em vez de 
 
 ### Perfis estruturais
 
-Tipos de pilar e de viga são desenhados e construídos com um perfil estrutural: uma forma paramétrica padrão (`i`, `channel`, `rect_tube`, `cold_lipped_u`, `rect`…) de um material (`steel`, `cold_formed`, `timber`, `concrete`), ou um esboço. `profile_catalog` lista as séries embutidas (W, HP, IPE, HEA, HEB, perfis formados a frio da NBR 6355, madeira serrada, MLC, SHS, RHS, CHS) e, com `series` (e `search`), suas linhas; `profile_import` copia linhas para o projeto como perfis que lembram sua origem no catálogo (`on_clash`: `keep` mantém o perfil existente, o padrão, ou `rename`). `profile_type_create` cria um tipo de pilar ou de viga de um perfil, com um material da sua classe; `type_set` muda o `profile` de um tipo (um nome, ou `null` para a seção própria), `profile_rotation_deg` e `profile_mirror`. `profile_create`, `profile_set`, `profile_duplicate` e `profile_delete` (`replace_with`) editam perfis, e os tipos que os usam acompanham; `profile_get` dá o contorno e as propriedades da seção, `element_get` a `derived.section` de um pilar ou viga (área, massa por metro, momentos de inércia e módulos resistentes) e `analytical_model` a seção de cada barra.
+Tipos de pilar e de viga são desenhados e construídos com um perfil estrutural: uma forma paramétrica padrão (`i`, `channel`, `rect_tube`, `cold_lipped_u`, `rect`…) de um material (`steel`, `cold_formed`, `timber`, `concrete`), ou um esboço. `profile_catalog` lista as séries embutidas (W, HP, IPE, HEA, HEB, perfis formados a frio da NBR 6355, madeira serrada, MLC, SHS, RHS, CHS) e, com `series` (e `search`), suas linhas; `profile_import` copia linhas para o projeto como perfis que lembram sua origem no catálogo (`on_clash`: `keep` mantém o perfil existente, o padrão, ou `rename`). `profile_type_create` cria um tipo de pilar ou de viga de um perfil, com um material da sua classe; `type_set` muda o `profile` de um tipo (um nome, ou `null` para a seção própria), `profile_rotation_deg` e `profile_mirror`. `profile_create`, `profile_set`, `profile_duplicate` e `profile_delete` (`replace_with`) editam perfis, e os tipos que os usam acompanham; `profile_get` dá o contorno e as propriedades da seção, `element_get` a `derived.section` de um pilar ou viga (área, massa por metro, momentos de inércia e módulos resistentes) e `analytical_model` a seção de cada barra. As barras de uma viga em arco seguem o arco: cada uma tem um `arc` (`bulge`, `center`, `radius`, `sweep` em graus) e o comprimento do arco em `length` (formato 3); `arc_segments` (em `analytical_model` e `analytical_export`) escreve cada uma como esse número de barras retas entre nós sobre o arco, para programas que só aceitam barras retas. O formato 4 deixa o modelo completo para programas de análise: cada nó de apoio traz o `base_support` do seu pilar (`fixed` ou `pinned`: o `base_support` do `column_create`, ou `element_set` com `{"base_support": "Pinned"}`) e a sua `restraint` (`[ux, uy, uz, rx, ry, rz]`, verdadeiro onde restringido), cada seção a `shape` e o `material` do perfil, o documento lista os `materials` das barras com `modulus`, `shear_modulus`, `poisson`, `density` e resistências (unidades SI, null onde o material não os tem), declara todas as unidades em `units` e os eixos das propriedades de seção e das restrições em `axes`; e o topo de um pilar em que só chegam vigas termina no eixo delas, sem uma barra curta acima do nó. O formato 5 põe o nó de um pilar de setor de anel no centroide da sua seção (fora do ponto de inserção, o meio da caixa da seção), e uma viga em arco que chega a um pilar cujo eixo está fora do arco mantém o seu arco: termina no ponto do arco mais próximo do eixo, e uma barra de `kind` `link` (`rigid: true`, com `type`, `section` e `material` nulos) liga esse ponto ao nó do pilar.
 
 ```text
 {"command": "profile_import", "args": {"series": "IPE", "designations": ["IPE 200"]}}
@@ -291,7 +355,7 @@ Tipos de pilar e de viga são desenhados e construídos com um perfil estrutural
 {"command": "element_set", "args": {"id": 42, "params": {"span": 30}}}
 ```
 
-`truss_create` cria uma treliça paramétrica: um elemento hospedeiro cujos banzos, diagonais e montantes são vigas e pilares comuns, feitos num só passo de desfazer e devolvidos como `{id, members}`. `shape` é `flat`, `mono` ou `gable`; `pattern` é `pratt`, `howe`, `warren` ou, nas de duas águas, `kingpost`, `queenpost` e `fink`; `copies` treliças ficam a `spacing` de distância à esquerda da linha do vão; `material` (`steel` ou `timber`) escolhe as linhas do catálogo dos tipos padrão (concreto é recusado). Como no galpão metálico, os elementos são regenerados, mantendo seus ids, quando `element_set` muda os parâmetros, e um elemento editado ou excluído diretamente fica desvinculado.
+`truss_create` cria uma treliça paramétrica: um elemento hospedeiro cujos banzos, diagonais e montantes são vigas e pilares comuns, feitos num só passo de desfazer e devolvidos como `{id, members}`. `shape` é `flat`, `mono` ou `gable`; `pattern` é `pratt`, `howe`, `warren` ou, nas de duas águas, `kingpost`, `queenpost` e `fink`; `copies` treliças ficam a `spacing` de distância à esquerda da linha do vão; `material` (`steel` ou `timber`) escolhe as linhas do catálogo dos tipos padrão (concreto é recusado). Os elementos são feitos como na obra: cada banzo é uma viga contínua por trecho reto (dois banzos superiores na de duas águas); os montantes ficam entre os banzos, nas faces de banzos maciços ou dentro de perfis U abertos para a alma (o padrão do aço: perfis deitados, o banzo inferior aberto para cima e o superior para baixo); e onde a treliça termina num montante os banzos passam por cima dele e o montante da ponta final é virado, fechando as duas pontas. Como no galpão metálico, os elementos são regenerados, mantendo seus ids, quando `element_set` muda os parâmetros, e um elemento editado ou excluído diretamente fica desvinculado.
 
 ```text
 {"command": "truss_create", "args": {"start": [0, 0], "end": [12, 0], "height": 2, "shape": "gable", "pattern": "fink", "panels": 6, "copies": 5, "spacing": 1.2, "material": "timber"}}
@@ -312,13 +376,20 @@ Tipos de pilar e de viga são desenhados e construídos com um perfil estrutural
 {"command": "element_set", "args": {"id": 42, "params": {"spacing": 0.4}}}
 ```
 
-`beam_create` desenha uma viga em arco com `mid` (um ponto do arco), `bulge` ou `radius` (positivo no sentido anti-horário; `major_arc` escolhe o arco maior), como `wall_create` desenha paredes em arco; `element_get` devolve então `center`, `radius`, `sweep` e o `true_length` ao longo do arco. `rebar_create` arma uma viga ou pilar: `top`, `bottom` (vigas) ou `perimeter` (pilares) com um `count`, `sides` (barras de pele nas duas faces laterais de uma viga: um `count` por face, ou um `spacing` ao longo da altura) e `stirrups` a cada `spacing`. Em uma viga em arco as barras seguem o arco, cada uma com o comprimento do arco no seu raio, e os estribos são radiais. As barras que não cabem lado a lado vão para uma segunda camada, e as barras ao longo de uma viga mais compridas que `max_length` (padrão 12 m; 0 para barras inteiras) são emendadas com traspasse `lap` (padrão 40 diâmetros), com as emendas vizinhas defasadas.
+`beam_create` desenha uma viga em arco com `mid` (um ponto do arco), `bulge` ou `radius` (positivo no sentido anti-horário; `major_arc` escolhe o arco maior), como `wall_create` desenha paredes em arco; `element_get` devolve então `center`, `radius`, `sweep` e o `true_length` ao longo do arco. `rebar_create` arma uma viga ou pilar: `top`, `bottom` (vigas) ou `perimeter` (pilares) com um `count`, `sides` (barras de pele nas duas faces laterais de uma viga: um `count` por face, ou um `spacing` ao longo da altura) e `stirrups` a cada `spacing`, cada estribo fechado por dois ganchos em um canto (`hook`: 135 graus por padrão, de 90 a 180, 0 para nenhum; `tail`: a ponta reta, 10 diâmetros da barra por padrão, no mínimo 5 cm) que entram no seu comprimento e aparecem na tabela de dobramento (`stirrup 14x44 hook 135° 5 hook 135° 5`). Em uma viga em arco as barras seguem o arco, cada uma com o comprimento do arco no seu raio, e os estribos são radiais. As barras que não cabem lado a lado vão para uma segunda camada, e as barras ao longo de uma viga mais compridas que `max_length` (padrão 12 m; 0 para barras inteiras) são emendadas com traspasse `lap` (padrão 40 diâmetros), com as emendas vizinhas defasadas.
 
 ```text
 {"command": "beam_create", "args": {"start": [2.5, 0], "end": [0, 2.5], "radius": 2.5}}
 {"command": "rebar_create", "args": {"host": 42, "layout": "bottom", "count": 6}}
 {"command": "rebar_create", "args": {"host": 42, "layout": "sides", "spacing": 0.15}}
 {"command": "rebar_create", "args": {"host": 42, "layout": "stirrups", "spacing": 0.12}}
+```
+
+Com `anchor` as barras superiores, inferiores e de pele de uma viga continuam para dentro dos pilares e blocos de coroamento em que as suas pontas se apoiam, ao longo da sua própria linha ou círculo: até a face oposta do apoio menos o cobrimento, no máximo o comprimento de ancoragem depois da face de entrada (`true` para 40 diâmetros da barra, ou um número de diâmetros de 10 a 100). Onde o apoio é raso demais para isso, as barras superiores e inferiores terminam em um gancho de 90° cuja perna completa o restante, com no mínimo 8 diâmetros e dentro da altura do apoio menos o cobrimento: `anchor_hook` `auto` (barras superiores para baixo, inferiores para cima), `down`, `up` ou `none`; as barras de pele ficam retas. Onde outra viga continua alinhada do outro lado do apoio (uma viga contínua, ou os arcos de uma viga em anel), as barras das duas passam meio traspasse além do seu meio, de modo que se traspassam por `lap` dentro dele, ou chegam à face oposta menos o cobrimento quando ele é mais raso. A ancoragem entra no comprimento das barras (e portanto nas posições e tabelas) antes de elas serem emendadas; `lap_at_joins` continua valendo onde uma viga encontra outra sem pilar. `rebar_typical` recebe `anchor` para as barras superiores e inferiores das vigas, e `element_set` altera a `anchorage` de um conjunto (`{"length": 30, "hook": "none"}`, ou `null`):
+
+```text
+{"command": "rebar_create", "args": {"host": 42, "layout": "bottom", "count": 3, "anchor": true}}
+{"command": "rebar_create", "args": {"host": 42, "layout": "top", "anchor": 50, "anchor_hook": "down"}}
 ```
 
 Um pilar que continua uma parede cilíndrica tem um perfil `annular_sector`; `rebar_create` recebe então as barras face a face (as faces são listadas, em ordem, no `derived.faces` do pilar), estribos que seguem o contorno, grampos e lances:
@@ -330,6 +401,18 @@ Um pilar que continua uma parede cilíndrica tem um perfil `annular_sector`; `re
 {"command": "rebar_create", "args": {"host": 42, "layout": "perimeter", "faces": [7, 3, 7, 3], "same_type": true}}
 {"command": "rebar_create", "args": {"host": 42, "layout": "stirrups", "spacing": 0.15}}
 {"command": "rebar_create", "args": {"host": 42, "layout": "ties", "spacing": 0.30}}
+```
+
+Os grampos vão de cada barra entre os cantos até a barra oposta. `tie_faces` os limita às barras de algumas faces, pelo nome ou índice em `derived.faces` (no setor anular, `outer_arc`, `end_side`, `inner_arc` e `start_side`): num setor anular, `["outer_arc", "inner_arc"]` liga só as barras dos arcos externo e interno entre si, deixando de fora o grampo longo entre as barras do meio das duas faces radiais, que o estribo já segura:
+
+```text
+{"command": "rebar_create", "args": {"host": 42, "layout": "ties", "spacing": 0.30, "tie_faces": ["outer_arc", "inner_arc"]}}
+```
+
+As barras verticais de um pilar cortadas em lances (`max_length`, ou `lifts` em alturas dadas) são todas emendadas nas mesmas alturas; `stagger` emenda uma barra sim, outra não, em volta da seção, mais acima: `half_lap` (meio traspasse) ou um deslocamento em metros, no máximo `(max_length - lap) / 2`. Cada barra continua indo da base ao topo, então o primeiro pedaço de uma barra defasada é mais comprido pelo deslocamento e o último mais curto (uma emenda que fique a menos de um traspasse do topo é retirada); com `max_length` os lances são encurtados quando o primeiro pedaço mais comprido não caberia na barra comercial. Os pedaços defasados têm posições próprias. `element_set` a altera (`{"splice": {"stagger": "half_lap"}}`, `{"offset": 0.3}` ou `"none"`):
+
+```text
+{"command": "rebar_create", "args": {"host": 42, "layout": "perimeter", "count": 8, "max_length": 4, "lap": 0.5, "stagger": "half_lap"}}
 ```
 
 `wall_rebar_create` arma paredes, retas ou em arco: barras horizontais (de anel) com um espaçamento ou `zones` por altura, barras verticais com pontas dobradas e conjuntos adicionais, e grampos, junto às duas faces com um cobrimento para cada. Uma parede cilíndrica recebe as suas quatro famílias de barras em um comando:
@@ -356,6 +439,16 @@ Uma sapata em anel sob uma parede cilíndrica: um tipo de sapata corrida em T in
 {"command": "strip_footing_create", "args": {"start": [3, 0], "end": [-3, 0], "bulge": 1}}
 {"command": "strip_rebar_create", "args": {"strips": [42], "transverse_spacing": 0.20, "longitudinal_spacing": 0.20, "beam": {"top": 3, "sides": 1, "stirrups": 0.15}}}
 {"command": "foundation_slab_create", "args": {"curves": [{"kind": "circle", "center": [0, 0], "radius": 2.5}]}}
+```
+
+`pile_cap_rebar_create` arma blocos sobre estacas (os `caps` indicados, ou os blocos de um `level` ou do projeto ainda sem armadura), um conjunto por família num só passo de desfazer, dispostos a partir da disposição de cada bloco, de modo que acompanham o seu tipo: barras inferiores `bottom` sobre as estacas (uma faixa de `count` barras entre cada duas estacas de um bloco de três ou quatro estacas, ao longo dos lados do triângulo ou do quadrado e, com `diagonals`, nas diagonais do quadrado; `count` barras ao longo da linha de um bloco de duas estacas ou em linha; uma malha a cada `spacing` num bloco de uma estaca, circular ou anelar), apoiadas nas cabeças das estacas, com as pontas dobradas para cima nas faces laterais por `bend`; uma malha superior `top`; barras de pele `sides` em volta do contorno; e estribos `stirrups` num bloco de duas estacas ou em linha. Cada família recebe os seus valores ou `false`; blocos pequenos demais para o cobrimento voltam em `skipped`. `pile_rebar_create` arma estacas (`piles`, as estacas de `caps`, ou as de um nível ou do projeto ainda sem armadura): `count` barras (ou `spacing`) em volta da seção, de `length` abaixo da cabeça (0: a estaca inteira) até `projection` acima dela, no máximo até o topo do bloco menos o cobrimento, e uma espiral de passo `pitch` (com o comprimento exato da hélice na tabela de dobramento) ou estribos (`transverse`). Um bloco de três estacas e as suas estacas:
+
+```text
+{"command": "pile_cap_type_create", "args": {"layout": "triangle", "spacing": 1.2, "edge_distance": 0.4, "thickness": 0.8}}
+{"command": "pile_cap_create", "args": {"position": [0, 0], "type": 42}}
+{"command": "pile_cap_rebar_create", "args": {"caps": [43], "type": "Barra Ø 12,5 mm", "cover": 0.05, "bottom": {"count": 4, "bend": 0.3}, "sides": {"spacing": 0.2}}}
+{"command": "pile_rebar_create", "args": {"caps": [43], "count": 6, "length": 6.0, "transverse": "spiral", "pitch": 0.1, "cover": 0.05}}
+{"command": "bending_schedule_create", "args": {}}
 ```
 
 `bracing_create` contraventa um vão de pórtico: um elemento hospedeiro cujas barras são vigas comuns, criado em um passo de desfazer e devolvido como `{id, members}`. O vão vai de `start` a `end` (os eixos dos dois pilares) ou fica entre os dois `columns`, de quem toma a base e a altura; `pattern` é `x`, `diagonal` (com `flip` e `alternate`), `v`, `chevron` ou `k`; `stories` pavimentos de altura `height` ficam um sobre o outro a partir de `base_offset`; `material` (`steel` ou `timber`) escolhe a linha de catálogo do tipo padrão das barras. `element_set` muda seus parâmetros e regenera as barras mantendo seus ids.
@@ -406,6 +499,35 @@ Cada barra de armadura tem uma posição que identifica sua forma (mesmo diâmet
 {"command": "bar_length_check", "args": {"max_length": 12}}
 ```
 
+Uma planta, elevação ou corte desenha a armadura sobre o modelo com `view_set` `rebar`: as barras que o plano de corte atravessa como pontos da largura da barra, e o resto das barras dentro da sua faixa como linhas finas (a planta até o nível abaixo, o corte até a sua profundidade e dentro da sua linha). As tags de armadura desenham o conjunto que etiquetam dentro da mesma faixa:
+
+```text
+{"command": "view_set", "args": {"view": 46, "rebar": true}}
+```
+
+### Etiquetas
+
+As plantas etiquetam sozinhas portas, janelas, ambientes, pilares, vigas, sapatas e blocos sobre estacas. Um tipo de etiqueta (`tag_type_create`, `target` e um `style` parcial) diz o que a etiqueta escreve e como ela é: até 8 linhas (`lines`) de texto com campos `{Campo}` (um campo de tabela pelo nome, como `{Width}`, `{Height}` ou `{Comments}`, ou `{Mark}`, `{TypeName}`, `{Name}`, `{Number}`, `{Area}`, `{Section}`, `{Level}`) e um tamanho em milímetros de papel, um símbolo (`symbol`: `Circle`, `Hexagon`, `Rectangle`, `RoundedRectangle`, `Ellipse`, `Diamond`, `Triangle`, `Underline`, `None`, ou `{"Component": id}` de um componente de detalhe desenhado no tamanho do papel, com os campos dos seus textos preenchidos), sua largura e altura (`width`, `height`; 0 ajusta ao texto), penas, `leader` e `orientation`; `type_set` o altera. O modelo traz um tipo de etiqueta por alvo, no estilo padrão (as etiquetas que as plantas sempre desenharam); um projeto sem tipo de etiqueta para um alvo (um arquivo antigo) desenha as etiquetas nesse mesmo estilo. Cada planta escolhe um tipo de etiqueta por alvo (`view_set` `tag_types`) e ajusta a etiqueta de cada elemento com `tag_set` (`offset` ou `delta`, `rotation`, `type`, `hidden`, `leader`, `reset`; `null` limpa um campo); `tag_get` mostra os ajustes, o tipo e os textos.
+
+```text
+{"command": "tag_type_create", "args": {"target": "door", "name": "Porta com tamanho", "style": {"lines": [{"text": "{Mark}", "size": 2.5}, {"text": "{Width} x {Height}", "size": 2}], "symbol": "Rectangle"}}}
+{"command": "view_set", "args": {"view": "Térreo", "tag_types": {"door": "Porta com tamanho"}}}
+{"command": "tag_set", "args": {"view": "Térreo", "ids": [12, 14], "delta": [0, 0.5], "rotation": 90}}
+{"command": "tag_get", "args": {"view": "Térreo", "id": 12}}
+```
+
+Eixos e as marcas de cortes e elevações seguem a mesma ideia. O `style` de um tipo de eixo (`type_set` `params.style`) define as pontas com bolha (`ends`: `End`, `Start`, `Both`, `None`; o `ends` do próprio eixo, por `element_set` `params`, vem primeiro), o símbolo da bolha (`symbol`: uma forma, ou um componente de detalhe cujos textos escrevem `{Name}`), `text_size`, `pen`, `color` e `line_pattern`. Cada planta, elevação ou corte move as bolhas de um eixo com `tag_set` (`offset` ou `delta` para a bolha do fim, `start_offset` para a do início, cada uma com um cotovelo até a linha) ou as oculta (`hidden`; a linha fica). Um tipo de marca de vista (`view_mark_type_create`, `kind` `section` ou `elevation` e um `style` parcial) desenha as cabeças dos cortes e as marcas das elevações: o tamanho da cabeça (`head`, em milímetros de papel; 0: 0,5 m no modelo, como as marcas de elevação sempre foram), seu `symbol`, uma linha dividindo-a (`split`), os textos `top`, `bottom` e `label` com `{Number}`, `{Sheet}`, `{Name}` e `{Letter}`, a seta (`arrow`), as cabeças do corte (`heads`), a espessura da linha (`line_weight`) e as cores. Um corte ou uma elevação usa o seu próprio tipo (`view_set` `mark_type`), senão o primeiro do projeto do seu tipo (o modelo traz um de cada, no estilo padrão), senão a marca que as plantas sempre desenharam. `mark_move` move a marca de uma elevação em uma planta (`delta`, `offset` ou `reset`).
+
+Elevações e cortes desenham cada nível como uma linha com uma cabeça na ponta direita. `level_head_set` os ajusta por vista: `hidden` oculta níveis só naquela vista, `heads` põe suas cabeças no fim (`end`), no início (`start`), nas duas pontas (`both`) ou em nenhuma (`none`), `elbow` e `start_elbow` levantam uma cabeça (negativo: abaixam) da linha, em metros na vista, com um cotovelo, e `reset` os devolve ao padrão; `view_get` os lista em `level_heads`. A categoria `level` de `view_graphics_set` oculta todos ou altera suas linhas.
+
+```text
+{"command": "type_set", "args": {"type": "Eixo 8 mm", "params": {"style": {"ends": "Both", "symbol": "Hexagon", "text_size": 4}}}}
+{"command": "tag_set", "args": {"view": "Térreo", "ids": [30], "offset": [1.5, 0], "start_offset": [-1.5, 0]}}
+{"command": "view_mark_type_create", "args": {"kind": "section", "name": "Cabeça grande", "style": {"head": 16, "top": {"text": "{Letter}", "size": 4}}}}
+{"command": "view_set", "args": {"view": "Corte A", "mark_type": "Cabeça grande"}}
+{"command": "mark_move", "args": {"plan": "Térreo", "view": "Elevação: Sul", "delta": [0, -2]}}
+```
+
 ### Renderização fotorrealista
 
 Uma vista 3D guarda suas configurações de renderização em `render` (`view_get`), mudadas por `view_set` com um patch de mesclagem: amostras por pixel (`samples`), reflexões da luz (`max_depth`), largura e altura da imagem em pixels (`width`, `height`), `fov_deg`, exposição em stops (`exposure`), mapeamento de tons (`tone_map`: `Filmic` ou `Standard`), o limite contra pontos brilhantes (`clamp`), `clay` (toda superfície opaca num mesmo branco fosco, o vidro mantido, sob o mesmo céu e sol) e o ambiente (`environment`: `sky_strength`, `sun_strength`, `ground_color`, `ground_plane`); `null` as remove. O sol é o da vista (`sun`). `view_render` faz o path tracing da vista no processador e grava a imagem (`.png`, `.jpg`, ou `.exr`/`.hdr` em luz linear) com a câmera da vista, como a vista 3D a mostra; `settings` altera as configurações da vista só para essa renderização, e `region` (`[x, y, largura, altura]` em pixels) renderiza só uma parte da imagem. Retorna o tamanho, as amostras, os segundos e os triângulos, e não muda nada no modelo.
@@ -454,7 +576,7 @@ A tabela `ccad`:
 | `ccad.null` | o `null` do JSON (o `nil` do Lua omite o campo) |
 | `ccad.array(t)` | marca `t` como lista, para que uma tabela vazia vá como `[]` e não `{}` |
 | `ccad.json.encode(v)`, `ccad.json.decode(s)` | texto JSON de e para valores Lua |
-| `ccad.version`, `ccad.api` | a versão do ConstructCraft e a da API de plugins (1) |
+| `ccad.version`, `ccad.api` | a versão do ConstructCraft e a da API de plugins (2) |
 
 Argumentos e resultados são JSON: objetos são tabelas com chaves de texto, listas são sequências (`{ 0, 0 }` é um ponto), e `end`, palavra reservada do Lua, se escreve `["end"]`. Um número inteiro calculado com `/` (que em Lua sempre dá um número real) vai como inteiro, então `10 / 2` funciona onde se espera um id ou uma contagem.
 
@@ -531,7 +653,7 @@ Um plugin é uma pasta com um manifesto `plugin.toml` e código Lua que acrescen
 
 ```sh
 ccad --plugins examples/plugins commands                # o catálogo, com os comandos dos plugins
-ccad --plugins examples/plugins plugins                 # os plugins, as permissões e os comandos deles
+ccad --plugins examples/plugins plugins                 # os plugins: permissões, comandos, botões, configurações
 ccad --plugins examples/plugins run quick_rooms__rectangle_room width=4 depth=3 name=Escritório door=south
 claude mcp add constructcad -- ccad mcp --plugins /caminho/para/plugins
 ```
@@ -545,14 +667,14 @@ claude mcp add constructcad -- ccad mcp --plugins /caminho/para/plugins
 ```toml
 id = "quick_rooms"          # letras minúsculas, dígitos e sublinhados simples, até 32
 name = "Quick rooms"
-version = "0.1.0"
-api = 1                     # a API de plugins para a qual ele foi escrito
+version = "0.2.0"
+api = 2                     # a API de plugins para a qual ele foi escrito (1, 2 ou 3, veja abaixo)
 description = "Rectangular rooms in one step, and wall totals by type."
 authors = ["…"]
 license = "GPL-3.0-or-later"
 homepage = "https://…"
 main = "main.lua"           # o padrão
-permissions = []            # ou ["files"], veja abaixo
+permissions = []            # ou ["files"], ["tools"] (api 2), ["network"] (api 3), veja abaixo
 ```
 
 `main.lua` roda uma vez quando o plugin carrega e registra comandos com `ccad.command`:
@@ -579,11 +701,319 @@ ccad.command {
 
 - `run` recebe os argumentos numa tabela e devolve o resultado do comando (uma tabela, um valor ou nada). Argumentos `required` que faltam são recusados antes de ele rodar; `error("mensagem", 0)` faz o comando falhar com essa mensagem.
 - **Um passo de desfazer:** quantos comandos um comando de plugin executar, ele é desfeito de uma vez, e quando falha (um erro, um `ccad.run` que falhou, um limite atingido) tudo o que ele fez é desfeito.
-- **O que um comando pode executar:** um comando `query` só consulta; um `edit` consulta e edita; comandos que leem ou gravam arquivos (importar, exportar, salvar) precisam da permissão `files` (sem ela, comandos de edição que leem um arquivo indicado por um parâmetro, como `cad_import` ou `fill_pattern_import` com `path`, recusam o caminho; as formas sem arquivo, como `fill_pattern_import` com `text`, continuam funcionando), e só com ela se declara um comando do tipo `file`. Abrir ou criar um projeto, `undo`, `redo` e `language_set` não rodam dentro de um comando de plugin, nem o comando de outro plugin.
+- **O que um comando pode executar:** um comando `query` só consulta; um `edit` consulta e edita; comandos que leem ou gravam arquivos (importar, exportar, salvar) precisam da permissão `files` (sem ela, comandos de edição que leem um arquivo indicado por um parâmetro, como `cad_import` ou `fill_pattern_import` com `path`, recusam o caminho; as formas sem arquivo, como `fill_pattern_import` com `text`, continuam funcionando), e só com ela se declara um comando do tipo `file`. Sem `files`, um comando ainda trabalha com os arquivos que os argumentos dele indicam em parâmetros `save_path` e `open_path` ([API 2](#arquivos-sem-a-permissão-files)). Abrir ou criar um projeto, `undo`, `redo` e `language_set` não rodam dentro de um comando de plugin, nem o comando de outro plugin.
+- **Essas regras valem para tudo o que um comando executa:** o motor confere cada comando executado enquanto um comando de plugin roda (o escopo dele), também os nós de um grafo que ele roda com `graph_run`; um nó `plugin_data_set` com o id de outro plugin é recusado como um `ccad.run` direto. Os scripts Lua que o usuário roda (`ccad lua`) não têm restrição.
 - **O sandbox** é o dos [scripts Lua](#scripts-lua), com o limite contado por comando; cada plugin tem o seu próprio estado Lua, que guarda as variáveis entre um comando e outro. `require("a.b")` carrega `a/b.lua` da pasta do plugin (uma vez; arquivos fora da pasta são recusados), e `ccad.plugin` tem o `id`, o `name` e a `version` dele. `ccad.run` só funciona enquanto um comando roda, não enquanto o plugin carrega.
-- **As permissões** são concedidas por quem carrega o plugin: `ccad --plugins` concede o que o manifesto pede, já que você indicou a pasta.
+- **As permissões** são concedidas por quem carrega o plugin: `ccad --plugins` concede o que o manifesto pede, já que você indicou a pasta. `files` deixa os comandos dele trabalharem com qualquer arquivo; `tools` (API 2) deixa que executem os programas externos que o usuário escolhe para as ferramentas dele ([Programas externos](#programas-externos)).
+
+### API de plugins 2: botões, configurações, traduções e dados
+
+Um plugin escrito para `api = 2` (`ccad.api` vale 3 nesta versão, veja a API 3 abaixo) também pode declarar botões da faixa de opções e configurações no manifesto, traduzir os seus textos e dar aos parâmetros dicas para a interface. Manifestos com `api = 1` carregam como antes; botões e configurações são recusados com `api = 1` (`buttons need api = 2`), de modo que o índice nunca oferece um plugin assim a uma versão que só conhece a API 1.
+
+```toml
+id = "quick_rooms"
+name = "%name%"                  # procurado em locales/<idioma>.toml
+version = "0.2.0"
+api = 2
+
+[[buttons]]                      # no máximo 64
+command = "rectangle_room"       # um comando que o main.lua registra (o nome curto)
+label = "%button.room%"          # no máximo 64 caracteres
+icon = "icons/room.svg"          # opcional: um SVG na pasta do plugin, no máximo 64 KiB
+panel = "%panel%"                # opcional: o painel da faixa (padrão: o nome do plugin)
+size = "large"                   # "large" (o padrão) ou "small"
+when = "view:floor_plan"         # opcional: quando o botão fica disponível
+
+[settings.default_height]        # no máximo 64; chaves como nomes de comando
+type = "number"                  # boolean, number, integer ou string
+default = 2.8                    # obrigatório, e tem de caber na configuração
+title = "%settings.height%"      # opcional (padrão: a chave legível, "Default height")
+description = "Altura das paredes que ele desenha"
+ui = "length"                    # opcional, só para números: mostrado nas unidades do projeto
+minimum = 2.0                    # números e inteiros; também maximum
+
+[settings.default_door]
+type = "string"
+default = "none"
+enum = ["none", "south", "east", "north", "west"]   # só para textos: os valores permitidos
+enum_labels = ["%side.none%", "%side.south%", "%side.east%", "%side.north%", "%side.west%"]   # opcional, um por valor
+```
+
+Um botão cujo comando o `main.lua` não registra é um erro de carregamento que cita o comando. **`when`** é uma lista de termos separados por vírgula que precisam valer todos:
+
+| Termo | Vale quando |
+|---|---|
+| `selection` | há pelo menos um elemento selecionado |
+| `selection:one` | há exatamente um elemento selecionado |
+| `selection:<categoria>` | há pelo menos um elemento selecionado e todos são da categoria (`wall`, `door`…; os nomes de `categories_list`) |
+| `view:<tipo>` | a vista ativa é `floor_plan`, `ceiling_plan`, `three_d`, `elevation`, `section`, `legend`, `drafting`, `schedule`, `diagram` ou `sheet` |
+
+Um termo, categoria ou tipo de vista desconhecido é um erro de carregamento.
+
+**Configurações.** `ccad.settings` tem o valor atual de cada configuração (o valor guardado, ou o padrão): é somente leitura (atribuir a ela gera um erro), existe enquanto o `main.lua` roda e é atualizada antes de cada comando. As configurações são listadas na ordem do manifesto. Os valores são guardados por plugin em `<pasta de plugins>/.settings/<id>.json`; valores guardados que não cabem mais no manifesto (uma chave desconhecida, um tipo errado, um valor fora de `enum`, `minimum` ou `maximum`) são descartados quando o plugin carrega, e um plugin carregado da própria pasta (não de uma pasta de plugins) começa com os padrões. Remover um plugin remove as configurações dele. Pela linha de comando:
+
+```sh
+ccad plugins settings ~/plugins quick_rooms                         # as configurações e os valores, em JSON
+ccad plugins settings ~/plugins quick_rooms default_height=3 default_door=north
+```
+
+Os valores se escrevem como os argumentos `key=value` do `run` (JSON ou texto simples; uma configuração de texto recebe o texto como está), são conferidos com o manifesto e guardados; um valor que não cabe é recusado e nada é gravado. Isso lê só o manifesto e as traduções: o código do plugin não roda.
+
+**Traduções.** Arquivos `locales/<código>.toml` na pasta do plugin, `<código>` um dos idiomas do ConstructCraft (`en`, `pt-BR`, `es`, `fr`, `de`, `it`, `lo`, `pl`, `uk-UA`, `ru`, `zh-TW`, `zh-CN`, `ja`; outros arquivos são ignorados), têm linhas `chave = "texto"` ou tabelas cujas chaves se juntam com `.` (cada arquivo com no máximo 256 KiB; um arquivo que não é TOML de textos é um erro de carregamento):
+
+```toml
+# locales/pt-BR.toml
+name = "Salas rápidas"
+[button]
+room = "Sala"                 # a chave button.room
+[settings]
+height = "Altura padrão"
+```
+
+Um texto que é exatamente `%chave%` é procurado quando é mostrado, no idioma atual: o arquivo desse idioma, depois um do mesmo idioma base (`pt` para `pt-BR`), depois `en`; uma chave que não está em nenhum aparece como a própria chave. Isso vale para `name` e `description` do manifesto, `label` e `panel` dos botões, `title`, `description` e `enum_labels` das configurações, `title` e `description` dos comandos, e `title`, `description` e `enum_labels` de cada parâmetro. Trocar o idioma troca os textos na hora, sem recarregar os plugins. Com `api = 1` os textos aparecem como estão escritos.
+
+**Dicas dos parâmetros.** Um parâmetro de `params` pode dizer como a interface o pede; com `api = 2` as dicas são conferidas quando o comando é registrado (uma errada é um erro de carregamento), e passam inalteradas para os clientes MCP:
+
+| `ui` | Tipo do parâmetro | Pede |
+|---|---|---|
+| `length` | `number` | um comprimento, nas unidades do projeto |
+| `element` | `integer` | o id de um elemento (`category` restringe) |
+| `elements` | `array` | ids de elementos (`category` restringe) |
+| `point` | `array` | um ponto `[x, y]` |
+| `level` | `integer` | o id de um nível |
+| `view` | `integer` | o id de uma vista |
+| `type` | `integer` | o id de um tipo (`category` restringe) |
+| `material` | `string` | o nome de um material |
+| `save_path` | `string` | um arquivo a gravar (a janela de salvar do aplicativo); o comando pode gravá-lo |
+| `open_path` | `string` | um arquivo a ler (a janela de abrir do aplicativo); o comando pode lê-lo |
+
+`category` (o nome de uma categoria) só acompanha `element`, `elements` e `type`; `extensions` (1 a 16 extensões em minúsculas, de 1 a 16 letras ou dígitos, sem o ponto, como `{ "idf", "epw" }`) só `save_path` e `open_path`; `enum_labels` dá um rótulo a cada valor de `enum` (o mesmo número de textos); `title` é um nome curto para o parâmetro.
+
+```lua
+params = { properties = {
+  width = { type = "number", ui = "length", title = "%param.width%" },
+  wall = { type = "integer", ui = "element", category = "wall" },
+  side = { type = "string", enum = { "north", "south" }, enum_labels = { "%north%", "%south%" } },
+} }
+```
+
+**Dados do plugin.** Um plugin guarda os seus próprios dados no projeto, em elementos ou no próprio projeto, salvos no arquivo `.ccad` (os comandos `plugin_data_get`, `plugin_data_set` e `plugin_data_list` da [referência de comandos](commands.md)):
+
+| | |
+|---|---|
+| `ccad.data.get(elemento)` | o que o plugin guarda no elemento (`nil`: no projeto), ou `ccad.null` |
+| `ccad.data.set(elemento, valor)` | guarda `valor` (qualquer JSON, até 256 KiB) ali, no lugar do que havia; `nil` remove |
+| `ccad.data.list()` | `{ project = true/false, elements = { ids… } }` |
+
+`ccad.data.set` é uma edição, então um comando `query` não pode chamá-lo, e faz parte do passo único de desfazer do comando. Um comando de plugin alcança só os próprios dados: executar um comando `plugin_data_*` por `ccad.run` ou `ccad.try` com o id de outro plugin é recusado (`a plugin reads and writes only its own data`). Scripts Lua que o usuário roda (`ccad lua`) alcançam os dados de qualquer plugin.
+
+#### Arquivos sem a permissão `files`
+
+Um comando que grava ou lê um arquivo escolhido pelo usuário não precisa da permissão `files`: ele recebe o caminho num parâmetro `save_path` (para gravar) ou `open_path` (para ler) e, enquanto roda, esse caminho, e só ele, fica liberado:
+
+- **Antes de rodar**, cada argumento `save_path`/`open_path` do nível de cima é conferido: um texto, não vazio, com uma das `extensions` do parâmetro quando ele as lista (sem diferenciar maiúsculas: `MODELO.IDF` é um `idf`), um arquivo a ler que existe, um arquivo a gravar numa pasta que existe. Um caminho que falha é recusado (`invalid_arguments`) e o comando não roda. Os caminhos são comparados como arquivos, não como texto: `a/../modelo.idf` e o caminho absoluto de `modelo.idf` são o mesmo arquivo.
+- **`ccad.file.read(caminho)`** devolve os bytes de um arquivo `open_path` liberado como texto Lua (no máximo 64 MiB). **`ccad.file.write(caminho, dados)`** grava um arquivo `save_path` liberado; `dados` é um texto ou uma lista de textos, juntados (para saídas grandes, monte uma lista em vez de um texto longo). Um comando grava no máximo 256 MiB ao todo. A direção é conferida: um arquivo `save_path` não pode ser lido, nem um `open_path` gravado, e qualquer outro caminho é recusado (`rejected`). `ccad.file` só existe em plugins, e só funciona enquanto um comando roda.
+- **O que é gravado espera o comando terminar bem:** o que `ccad.file.write` recebe fica na memória e só é gravado quando o comando termina sem erro, cada arquivo num arquivo temporário na pasta dele, depois renomeado por cima do destino. Um comando que falha não deixa arquivo nem arquivo pela metade, e um arquivo que já existia fica como estava.
+- **As exportações do próprio motor** também usam o caminho liberado: um comando pode rodar `ifc_export`, `gltf_export`, `view_export`, `sheet_export`, `schedule_export_csv`, `analytical_export`, `view_render`, `component_save`, `fill_pattern_export` ou `pipe_series_export` com o seu `save_path`, e importações como `cad_import` com o seu `open_path`; com outro caminho são recusadas, e os demais comandos de arquivo (`project_save`, `ifc_import`…) continuam precisando de `files`. Um arquivo gravado por um comando do motor fica mesmo que o comando do plugin falhe depois (só as mudanças no modelo são desfeitas).
+- Um plugin com a permissão `files` trabalha com qualquer arquivo, como antes; `ccad.file` continua lendo e gravando só os caminhos liberados.
+
+Na linha de comando e no MCP o caminho é um argumento comum: `ccad --plugins ~/plugins run energy__export_idf path=modelo.idf`.
+
+#### Exportadores e importadores
+
+Um plugin pode acrescentar itens às listas de Exportar e Importar do aplicativo:
+
+```toml
+[[exporters]]                    # no máximo 16
+command = "export_idf"           # um comando com exatamente um parâmetro ui = "save_path"
+label = "%export.idf%"           # p. ex. "Modelo EnergyPlus (.idf)"; no máximo 64 caracteres
+
+[[importers]]                    # no máximo 16
+command = "import_weather"       # um comando com exatamente um parâmetro ui = "open_path"
+label = "%import.epw%"
+```
+
+Os tipos de arquivo vêm das `extensions` do parâmetro. Um item cujo comando o `main.lua` não registra, ou cujo comando não tem um parâmetro desses ou tem mais de um, é um erro de carga; os dois precisam de `api = 2`. No aplicativo, clicar no item abre a janela de salvar (exportador) ou de abrir (importador) para essas extensões e depois o formulário do comando com o caminho escolhido (ou roda o comando na hora, quando o caminho é o único parâmetro). `ccad plugins` os lista (`exporters`, `importers`: comando, rótulo, parâmetro e extensões).
 
 Os plugins são compartilhados pelo índice da comunidade, [constructcraft-plugins](https://github.com/francisreboucas/constructcraft-plugins): uma entrada por plugin, com de onde baixar cada versão e o checksum dela, enviada por pull request. No aplicativo, *Gerenciar → Plugins* instala, atualiza, desativa e remove plugins ([Plugins](interface.pt-BR.md#plugins)); sem ele, `ccad plugins install <arquivo.zip> <pasta>` instala um arquivo baixado (verificado do mesmo jeito: caminhos seguros, tamanhos e um plugin que carrega) e `ccad plugins remove <id> <pasta>` remove um.
+
+#### Programas externos
+
+Um plugin pode executar um programa instalado no computador, como o simulador EnergyPlus, quando o usuário permite e escolhe qual arquivo de programa é. O programa roda fora da sandbox, com as permissões do usuário, então nada roda sem a aprovação do usuário, e o aplicativo continua funcionando enquanto ele roda.
+
+```toml
+permissions = ["tools"]                          # precisa de api = 2
+
+[[tools]]                                        # no máximo 8
+id = "energyplus"                                # como um id de plugin; ccad.process.run usa esse nome
+name = "EnergyPlus"                              # pode ser "%chave%"
+executables = ["energyplus.exe", "energyplus"]   # os nomes de arquivo aceitos do programa
+homepage = "https://energyplus.net"              # opcional: onde obtê-lo
+version_args = ["--version"]                     # opcional: o que o "Testar" executa
+```
+
+`[[tools]]` sem a permissão `tools`, ou com `api = 1`, é um erro de carga; também são arquivos de lote (`.bat`, `.cmd`) e nomes com pastas em `executables`.
+
+**Aprovação.** Duas coisas são escolha do usuário, nunca do plugin:
+
+- **A permissão:** no aplicativo, *Permitir que execute programas externos* na janela Plugins (guardada por plugin, como a permissão `files`); `ccad --plugins` concede o que o manifesto pede, já que você indicou a pasta.
+- **O programa:** o caminho de cada ferramenta, escolhido na janela Plugins (*Programas externos*: *Procurar…*, ou *Usar …* para um programa com esse nome encontrado no `PATH`, que nunca é usado sozinho) e guardado em `<pasta de plugins>/.tools/<id do plugin>.json` (`{ "<id da ferramenta>": "<caminho absoluto>" }`; removido com o plugin). Um caminho só vale quando é um arquivo existente cujo nome é um dos `executables` (sem diferença de maiúsculas no Windows). Pela linha de comando:
+
+```sh
+ccad plugins tools ~/plugins energy                         # as ferramentas: caminho escolhido, por que não pode rodar, uma sugestão do PATH
+ccad plugins tools ~/plugins energy energyplus=/opt/EnergyPlus/energyplus --test   # escolhe e executa version_args
+ccad plugins tools ~/plugins energy energyplus=             # esquece
+ccad --plugins ~/plugins/energy --tool energy.energyplus=/opt/EnergyPlus/energyplus run energy__simulate
+```
+
+`--tool <plugin>.<ferramenta>=<caminho>` (repetível) dá um programa para uma execução, também a um plugin carregado da própria pasta, que não lê caminhos guardados; um caminho que não serve é informado na saída de erro e deixado de fora. `ccad plugins` lista as `tools` de cada plugin (`id`, `name`, `executables`, `homepage`, `path`, `problem`).
+
+**Executando.** Na função `run` de um comando:
+
+```lua
+local r = ccad.process.run("energyplus", {
+  args = { "-w", "in.epw", "-r", "in.idf" },     -- passados como estão, sem shell
+  files = { ["in.idf"] = texto_idf },             -- gravados antes na pasta da execução
+  copy = { ["in.epw"] = args.clima },             -- um arquivo dado ao comando para ler (open_path), copiado para lá
+  outputs = { "eplusout.csv", "eplustbl.htm", "*.err" },  -- lidos de volta; * casa quaisquer caracteres dentro de um nome
+  timeout = 600,                                  -- segundos: padrão 300, no máximo 7200
+})
+-- r = { code = 0, stdout = "…", stderr = "…", truncated = false, timed_out = false,
+--       files = { ["eplusout.csv"] = "…", ["eplusout.err"] = "…" } }
+```
+
+- **A pasta da execução:** cada execução ganha uma pasta nova só sua na pasta temporária do sistema (`constructcraft-<plugin>-<aleatório>`), que é a pasta de trabalho do programa; os `files` são gravados e os arquivos de `copy` copiados para ela, as `outputs` encontradas lá são lidas de volta (as não encontradas simplesmente não aparecem em `files`; links não são seguidos), e a pasta é apagada depois, também quando a execução falha, estoura o tempo ou é cancelada.
+- **Nomes** em `files`, `copy` e `outputs` são relativos à pasta da execução, nomes simples unidos por `/` (`sub/in.idf`): `..`, caminhos absolutos, unidades, `\`, `:` e nomes de dispositivo do Windows (`CON`, `NUL`, `COM1`…) são recusados.
+- **Sem shell:** o programa é iniciado diretamente, e cada argumento chega a ele como escrito: `&`, `;`, `|`, aspas e `$(…)` não significam nada.
+- **Ambiente:** o programa recebe do ambiente do aplicativo só `PATH`, `SystemRoot`, `TEMP`, `TMP`, `HOME`, `USERPROFILE`, `LANG` e `LC_*`; nada mais é repassado. A entrada padrão é vazia.
+- **Limites:** as entradas (`files` e `copy`) no máximo 256 MiB ao todo; cada saída no máximo 64 MiB e todas as saídas no máximo 256 MiB (além disso, a chamada levanta um erro); saída padrão e de erro guardadas até 1 MiB cada (`truncated = true` quando alguma foi cortada). Ao estourar o tempo o programa é encerrado e `timed_out = true` (sem `code`). Um código de saída diferente de zero é devolvido, não levantado: o plugin decide o que ele significa.
+- **Parada:** ao estourar o tempo ou ao cancelar, o programa é encerrado. Programas que ele mesmo iniciou podem continuar rodando: não são usados job objects nem grupos de processos.
+- **O que a aprovação significa:** o plugin decide os argumentos e os arquivos de entrada, então escolher um programa de uso geral para uma ferramenta (um shell, um interpretador de scripts) dá ao plugin tudo o que esse programa pode fazer; escolha o programa a que a ferramenta se destina.
+- **Erros** são levantados na chamada, como em `ccad.run`, e dizem o que fazer: sem a permissão `tools`, uma ferramenta que o manifesto não declara, nenhum programa escolhido (citando a janela Plugins, `ccad plugins tools` e `--tool`), um programa que não existe ou com outro nome, um nome inválido, um limite, um programa que não pôde iniciar. `pcall` os captura.
+- **Onde funciona:** só na própria função `run` de um comando (também dentro de `pcall`), não enquanto o `main.lua` carrega, não em tratadores de eventos, não numa corrotina que o plugin inicia, num módulo sendo carregado por `require` nem numa função chamada por uma função de biblioteca (como o comparador de `table.sort`). Scripts Lua que o usuário roda (`ccad lua`) não têm `ccad.process`.
+
+**O comando espera sem travar o aplicativo.** A função `run` de um comando roda numa corrotina: `ccad.process.run` entrega o programa a uma thread em segundo plano e o comando espera ali. Com o `ccad`, scripts, macros e MCP o comando simplesmente leva o tempo do programa; no aplicativo ele fica pendente: um diálogo mostra o plugin, o programa, o tempo decorrido e a última linha que ele escreveu, com *Cancelar* ([Plugins](interface.pt-BR.md#plugins)). Enquanto espera:
+
+- continua sendo um comando: suas edições antes e depois da espera são um só passo de desfazer, uma falha (ou *Cancelar*) desfaz todas, os arquivos que grava com `ccad.file.write` só são gravados quando termina sem erro, e `model_changed` dispara uma vez, quando termina;
+- a sessão só roda consultas: qualquer comando que edita, salva, abre ou exporta, `undo` e `redo`, e outros comandos de plugin são recusados (`a plugin command is running`), e nenhum evento dispara;
+- o tempo de espera não conta nos 60 segundos do comando: esse limite é do Lua; seu orçamento de instruções continua através da espera.
+
+Um comando pode executar vários programas, um depois do outro; *Cancelar* encerra o que está rodando e desfaz o comando (`cancelled`). No motor, `Session::set_blocking(false)` deixa esses comandos pendentes (`execute` devolve o código `pending`), `Session::poll_job` continua com eles e devolve o resultado quando terminam, `Session::job` descreve o que está esperando e `Session::cancel_job` o encerra; as sessões bloqueiam por padrão, e comandos rodados por outros comandos (grafos, scripts) e passos de macro são sempre esperados.
+
+#### Eventos
+
+Um plugin pode reagir ao que acontece com o projeto registrando tratadores enquanto o `main.lua` carrega:
+
+```lua
+ccad.on("model_changed", function(e)
+  local indice = ccad.data.get(nil)
+  if indice == ccad.null then indice = { paredes = 0 } end
+  indice.paredes = indice.paredes + #e.added - #e.removed   -- (um índice de verdade olharia as categorias)
+  ccad.data.set(nil, indice)                                -- os próprios dados: permitido
+end)
+ccad.on("project_saved", function(e) print("salvo em " .. e.path) end)
+```
+
+| Evento | Quando | `e` |
+|---|---|---|
+| `project_opened` | depois de `project_open`, `project_new` ou de uma importação que substitui o projeto (também Abrir e Novo do aplicativo, mas não Fechar), e uma vez quando os plugins são carregados numa sessão que já tem um projeto, para o plugin começar | `path` (`nil` quando o projeto ainda não tem arquivo), `new` (`true` quando não tem) |
+| `project_saving` | antes de `project_save` gravar o arquivo (Salvar e Salvar como do aplicativo, `ccad --save`) | `path` |
+| `project_saved` | depois que o arquivo foi gravado | `path` |
+| `model_changed` | depois de cada comando que mudou o projeto: `undo` e `redo` também, e um comando de plugin uma vez, quando termina | `command` (o nome do comando: `"wall_create"`, `"undo"`, `"redo"`, `"quick_rooms__rectangle_room"`…), `added`, `modified`, `removed` (ids de elementos, em ordem crescente, no máximo 10 000 em cada, com `truncated = true` quando uma lista foi cortada), e `other = true` quando mudou algo além de elementos (tipos, vistas, níveis, configurações, os dados de plugins do projeto); aí as listas podem estar todas vazias |
+
+- **Registro:** `ccad.on(evento, tratador)` só funciona enquanto o `main.lua` carrega (depois levanta um erro, como `ccad.command`); um nome de evento desconhecido é um erro de carga; um plugin registra no máximo 32 tratadores. Os tratadores rodam plugin por plugin na ordem de carga (numa pasta de plugins, a ordem dos nomes das pastas) e depois na ordem em que foram registrados.
+- **Que comandos os disparam:** os que o usuário, um script ou um agente roda, pelo aplicativo, pelo `ccad`, por scripts Lua ou pelo MCP. O que um comando de plugin roda faz parte dele (o comando dispara uma vez, quando termina), e o que um tratador roda nunca dispara nada, então tratadores não entram em laço. Cada passo de uma macro ou script (`ccad script`, `ccad lua`, o editor de macros) é um comando próprio e dispara seus eventos, já que cada um é um passo de desfazer. Comandos que falham, consultas e edições que não mudam nada não disparam nada.
+- **O que um tratador pode fazer:** consultar qualquer coisa e manter os próprios dados em dia com `ccad.data.set` (`plugin_data_set` com o próprio id). Qualquer outra edição (`element_set`…) é recusada, assim como arquivos e comandos de outros plugins. Depois de `undo` e `redo` os tratadores só consultam: os dados de plugins fazem parte do histórico do projeto, então desfazer e refazer já os trazem de volta junto com o modelo (e uma edição ali apagaria o que pode ser refeito). O que os tratadores guardam em `model_changed` entra no passo de desfazer do comando que mudou o modelo, então um desfazer leva os dois, e um valor sendo arrastado continua um só passo. O que guardam em `project_opened`, `project_saving` e `project_saved`, que não têm um passo assim, é um passo de desfazer próprio por plugin, com o nome do plugin. Nenhum dos dois é gravado numa macro sendo gravada. Os dados de plugins são salvos com o projeto como o resto: o que é guardado em `project_saving` vai para o arquivo, e guardar algo em `project_opened` ou `project_saved` deixa alterações não salvas.
+- **Orçamento:** cada chamada de tratador pode usar no máximo 50 milhões de instruções Lua e 5 segundos (e o limite de memória do plugin).
+- **Falhas nunca fazem o comando falhar:** um erro ou um orçamento estourado num tratador vira uma mensagem (`[id] model_changed handler 1: …`, na saída de erro com o `ccad`, na barra de status e no log no aplicativo), e o que aquela chamada guardou é descartado. Um tratador que falha 3 vezes seguidas fica desligado até os plugins carregarem de novo.
+- **Custo:** as listas de `model_changed` vêm do mecanismo de desfazer do projeto: enquanto algum plugin escuta esse evento, cada comando anota os elementos que toca como eram antes dele (uma vez cada) e os compara com o que são depois; nenhuma geometria é reconstruída, e nada é anotado enquanto nenhum plugin escuta.
+
+### API de plugins 3: acesso à rede e catálogos de componentes
+
+Um plugin escrito para `api = 3` (`ccad.api` vale 3 nesta versão) também pode baixar dados por HTTPS e oferecer um catálogo de componentes na janela da Biblioteca de Componentes. Manifestos com `api = 1` ou `2` carregam como antes; `network`, `allowed_hosts` e `[[catalogs]]` são recusados abaixo de `api = 3`.
+
+```toml
+api = 3
+permissions = ["network"]                              # precisa de api = 3
+allowed_hosts = ["example.org", "*.cdn.example.org"]   # no máximo 16
+
+[[catalogs]]                                           # no máximo 8
+id = "furniture"                                       # como o id de um plugin
+label = "Móveis"                                       # o nome da aba; pode ser "%chave%"
+description = "Modelos de example.org"                 # opcional, mostrado na barra lateral
+```
+
+**A permissão `network`.** Ela precisa de ao menos um host em `allowed_hosts`: nomes de host em minúsculas, ou `*.` e um domínio para os seus subdomínios (não o próprio domínio); sem esquema, porta, caminho, `localhost` ou endereço IP. No aplicativo ela é escolha do usuário, *Permitir acesso à rede* na janela de Plugins (guardada por plugin, desligada de início, mostrando os hosts); `ccad --plugins` concede o que o manifesto pede, já que você indicou a pasta.
+
+**`ccad.http`.** Só são buscadas URLs `https://` cujo host está em `allowed_hosts`, conferido de novo a cada redirecionamento (no máximo 5, para URLs `https://` absolutas ou caminhos no mesmo host); URLs com credenciais ou porta são recusadas, as respostas têm no máximo 64 MiB e as requisições expiram (30 s por padrão, no máximo 120 s). Sem a permissão, cada função é um erro. Uma requisição espera a resposta: num comando, faça poucos downloads e pequenos, e deixe os grandes para um catálogo (abaixo), que roda numa thread própria.
+
+```lua
+local body, status = ccad.http.get(url, { max_bytes = 1e6, timeout = 10 })   -- no máximo 16 MiB por padrão
+local path = ccad.http.download(url, "models/chair.glb", { sha256 = "…" })  -- para o cache do plugin
+local path = ccad.http.cached("models/chair.glb", { sha256 = "…" })         -- nil quando não está lá; sem rede
+local text = ccad.http.read_cached("data/index.json", { max_bytes = 1e6 })  -- os bytes, ou nil; sem rede
+```
+
+Cada plugin tem a sua pasta de cache (no aplicativo, `plugin-cache/<id do plugin>` na pasta de dados dele; no `ccad`, a pasta de cache do usuário). As chaves são caminhos relativos de letras, dígitos, `.`, `_` e `-`, com no máximo 5 níveis e 160 caracteres, de modo que uma chave nunca sai da pasta. Com `sha256` (64 dígitos hexadecimais), um download só é guardado quando o SHA-256 confere, e um arquivo do cache que deixou de conferir é apagado e lido como ausente; `download` reaproveita um arquivo do cache que confere em vez de buscá-lo de novo. Um comando de plugin pode ler arquivos da sua própria pasta de cache (para passá-los a `gltf_component_load`, por exemplo) sem a permissão `files`.
+
+**Catálogos.** Cada entrada `[[catalogs]]` vira uma aba da janela da Biblioteca de Componentes (ao lado de *Minhas pastas* e da biblioteca online), registrada pelo `main.lua` enquanto ele carrega:
+
+```lua
+ccad.catalog {
+  id = "furniture",
+  load = function()            -- uma vez, quando a aba abre
+    return { total = 1200, notice = "…", categories = { { id = "chairs", name = "Cadeiras", count = 140 } },
+             colors = { "white", "black" } }
+  end,
+  search = function(q)         -- q: text, category?, color?, max_width?, max_depth?, max_height? (m), offset, limit
+    return { total = 3, items = { { id = "c1", name = "Cadeira", subtitle = "Carvalho", kind = "furniture",
+             article = "000.123.45", bytes = 250000, dimensions = { width = 0.45, depth = 0.5, height = 0.8 },
+             colors = { "white" }, url = "https://example.org/c1", has_thumbnail = true } } }
+  end,
+  thumbnail = function(id)     -- opcional: o caminho de uma imagem no cache do plugin
+    return ccad.http.download(base .. id .. ".png", "thumbs/" .. id .. ".png")
+  end,
+  prepare = function(id)       -- quando o usuário carrega o item: baixá-lo e dizer como carregá-lo
+    local path = ccad.http.download(base .. id .. ".glb", "models/" .. id .. ".glb", { sha256 = sums[id] })
+    return { command = "gltf_component_load", args = { path = path, name = "Cadeira", kind = "furniture" } }
+  end,
+}
+```
+
+As funções do catálogo rodam numa thread própria, de modo que a janela continua respondendo enquanto elas baixam. Uma miniatura precisa ser um arquivo dentro do cache do plugin, com no máximo 4 MiB e 2048 pixels de lado; `prepare` precisa indicar `gltf_component_load`, `component_load` ou `skp_component_load` com um `path` dentro do cache do plugin, senão o aplicativo o recusa. Um catálogo declarado no `plugin.toml` que o `main.lua` não registra é um erro de carga, e `ccad.catalog` chamado depois é um erro. `ccad plugins` lista os `catalogs` e os `allowed_hosts` de cada plugin.
+
+### Desenvolvendo um plugin
+
+**Comece do modelo.** `ccad plugins new <pasta> <id> [name=<nome>]` cria `<pasta>/<id>/` (recusado quando já existe ou o id é inválido) com um plugin que carrega e cujo teste passa: `plugin.toml` (API 2, um botão, uma configuração), `main.lua` (um comando com dicas de interface que lê `ccad.settings` e guarda `ccad.data`), `locales/en.toml` e `locales/pt-BR.toml`, `icons/<id>.svg`, `tests/basic_test.lua`, um `README.md`, e `types/ccad.d.lua` com um `.luarc.json` que aponta o servidor de linguagem Lua para ele.
+
+```sh
+ccad plugins new ~/dev room_tools name="Ferramentas de sala"
+ccad plugins test ~/dev/room_tools
+```
+
+**Tipos.** [`docs/lua/ccad.d.lua`](lua/ccad.d.lua) declara a tabela `ccad` inteira para o [LuaLS](https://luals.github.io/) (a extensão Lua do VS Code e outros editores): `run`, `try`, `commands`, `describe`, `json`, `array`, `null`, `version`, `api`, `plugin`, a especificação de `ccad.command` com seus parâmetros e dicas de interface, `settings`, `data`, `file`, `process` (pedido e resultado), `on` com os nomes e os dados dos eventos, e `ccad.test`. Ponha a pasta dele em `workspace.library` do `.luarc.json` (o modelo já faz isso) para ter completação e verificações. Um teste falha quando a tabela em execução tem um nome que o arquivo não declara, então ele se mantém completo.
+
+**Testes.** `ccad plugins test <pasta do plugin> [--filter <texto>] [--tool <plugin>.<ferramenta>=<caminho>]` executa cada `tests/*_test.lua` do plugin (em ordem de nome) como um script Lua com acesso total, como `ccad lua`, sobre um projeto novo do modelo métrico padrão com o plugin carregado e com o que o manifesto pede (programas de `--tool`, como em `--plugins`). Um arquivo é um teste, seu nível superior; um arquivo que define funções globais com nome `test_*` é um teste por função, cada uma num projeto novo próprio depois que o nível superior do arquivo rodou nele (sua preparação). Os nomes são `<arquivo>` ou `<arquivo>::<função>`; `--filter` executa aqueles cujo nome contém o texto. `ccad.test` tem as verificações, que levantam um erro na linha que as chamou:
+
+| | |
+|---|---|
+| `ccad.test.eq(atual, esperado, msg)` | valores iguais; tabelas comparadas em profundidade (`expected [1,3], got [1,2]`) |
+| `ccad.test.near(atual, esperado, tol, msg)` | números a no máximo `tol` de distância (padrão 1e-9) |
+| `ccad.test.fails(fn, padrão)` | `fn` levanta um erro cujo texto contém `padrão` (texto simples ou um padrão Lua); devolve o texto |
+| `ccad.test.ok(valor, msg)` | um valor verdadeiro; devolve-o |
+
+```lua
+-- tests/rooms_test.lua
+local t = ccad.test
+function test_a_room_has_four_walls()
+  ccad.run("quick_rooms__rectangle_room", { width = 4, depth = 3 })
+  t.eq(#ccad.run("elements_list", { category = "wall" }), 4)
+end
+```
+
+A saída é uma linha por teste, `PASS <nome>` ou `FAIL <nome>: <mensagem>` seguida do que o teste e o plugin imprimiram, e então `<n> passed, <m> failed`. O código de saída é 0 quando todos passaram, 1 quando algum falhou (ou nenhum casou com o filtro), 2 para erros de uso (sem `plugin.toml`, sem testes, um `--tool` que não serve). [`examples/plugins/quick_rooms/tests`](../examples/plugins/quick_rooms/tests) é um exemplo.
+
+**No aplicativo.** *Recarregar plugins*, na janela Plugins, carrega de novo todos os plugins a partir dos arquivos (as permissões ficam; não enquanto um comando de plugin roda). Em *Preferências → Locais de arquivos*, o **Modo de desenvolvedor de plugins** verifica a pasta de plugins e a **Pasta de desenvolvimento** a cada segundo (o tamanho e a data dos arquivos `.lua`, `.toml` e `.svg`) e recarrega os plugins quando algum mudou, com uma mensagem na barra de status; a recarga espera enquanto um comando de plugin roda. A pasta de desenvolvimento (a pasta de um plugin ou uma pasta de plugins) carrega no modo de desenvolvedor como a pasta de plugins, com as mesmas permissões por id; um plugin nas duas carrega da pasta de desenvolvimento, e o console avisa. O **Console de plugins** (*Gerenciar → Plugins*, ou *Console de plugins* na janela Plugins) lista, com o tempo desde que o aplicativo abriu e o plugin, o que os plugins imprimem, seus erros de carregamento, os erros de seus tratadores de eventos e os tratadores desligados, e cada carregamento; mostra um plugin ou todos, *Limpar* o esvazia e *Copiar* copia o que ele mostra; guarda as últimas 2000 entradas ([Plugins](interface.pt-BR.md#plugins)).
 
 ## Componentes com script
 
@@ -656,6 +1086,16 @@ Um material citado por um parâmetro conta como usado: não pode ser excluído, 
 - Um valor arrastado nas propriedades é gravado uma vez, com o valor final; alterações feitas num diálogo cancelado não são gravadas.
 - Elementos, tipos, vistas e níveis criados durante a gravação são escritos como [referências](#scripts) ao passo que os criou (`{"$step": n}`), de modo que a macro usa o que ela mesma cria a cada execução. O nível da planta em que você grava é escrito como `{"$level": "active"}`: a macro roda no nível da planta ativa quando você a executa (os outros níveis ficam como gravados).
 - Os demais passos se referem a elementos pelo id. No projeto em que foi gravada (ou numa cópia dele como estava no início da gravação), a macro reproduz as mesmas alterações; em outro projeto, passos que indicam elementos existentes pelo id podem falhar ou atingir outros elementos.
+
+### Verificar e formatar macros
+
+`macro_check` (com o `text` da macro ou o `path` de um arquivo) lê uma macro sem executá-la e devolve o número de passos e os problemas encontrados, cada um com sua linha, passo e gravidade: linhas que não são passos (JSON inválido, sem `"command"`), comandos que a sessão não tem (comandos de plugins contam), nomes de argumentos que um comando não aceita, argumentos obrigatórios ausentes (um marcador conta como dado), referências `$step` a um passo que não é anterior e valores de `$level` diferentes de `"active"` são erros; chaves de um passo além de `command` e `args`, que a execução ignora, são avisos. `macro_format` reescreve uma macro com um passo por linha na forma compacta em que as macros gravadas são salvas, mantendo comentários e linhas em branco onde estão e as linhas que não são passos como estão.
+
+```sh
+ccad run macro_check path=examples/small_house.ccmacro
+```
+
+Para a execução passo a passo do aplicativo, `cc_engine::script::Stepper` executa uma macro um passo por vez, cada passo uma etapa de desfazer, e volta sobre o último enquanto nada mais tiver alterado o modelo desde então (uma consulta volta sem desfazer nada); os passos restantes também podem rodar como uma única etapa de desfazer.
 
 ## Paleta de comandos no aplicativo
 

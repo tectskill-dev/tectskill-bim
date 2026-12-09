@@ -117,11 +117,12 @@ impl Projection {
 }
 
 impl View {
-    /// The projection of an elevation or section view.
+    /// The projection of an elevation, interior elevation or section view.
     pub fn projection(&self) -> Option<Projection> {
         let (origin, look) = match &self.kind {
             ViewKind::Elevation { direction } => (DVec2::ZERO, direction.look()),
             ViewKind::Section { start, end, .. } => (*start, -(*end - *start).try_normalize()?.perp()),
+            ViewKind::InteriorElevation { origin, look, .. } => (*origin, look.try_normalize()?),
             _ => return None,
         };
         // The view's right: the look direction crossed with up.
@@ -140,7 +141,7 @@ impl Project {
         let e = self.element(id)?;
         let anchor = match &e.kind {
             // Arc walls measure along the arc and across it.
-            ElementKind::Wall(w) if w.arc().is_some() => {
+            ElementKind::Wall(w) if w.is_curved() => {
                 let (along, across) = w.project(p);
                 let length = w.length();
                 let from_end = p.distance(w.end) < p.distance(w.start);
@@ -155,7 +156,7 @@ impl Project {
             }
             ElementKind::Column(c) => local(c.position, c.rotation_deg, p),
             ElementKind::Component(c) => local(c.position, c.rotation_deg, p),
-            ElementKind::Door(h) | ElementKind::Window(h) | ElementKind::Niche(h) => {
+            ElementKind::Door(h) | ElementKind::Window(h) | ElementKind::Niche(h) | ElementKind::WallOpening(h) => {
                 let (center, u) = self.opening_frame(h)?;
                 RefAnchor::Hosted { along: (p - center).dot(u), across: (p - center).dot(u.perp()) }
             }
@@ -196,7 +197,7 @@ impl Project {
     pub fn resolve_dim_ref(&self, r: &DimRef) -> Option<DVec2> {
         let e = self.element(r.element()?)?;
         let p = match (r.anchor, &e.kind) {
-            (RefAnchor::Line { from_end, along, across }, ElementKind::Wall(w)) if w.arc().is_some() => {
+            (RefAnchor::Line { from_end, along, across }, ElementKind::Wall(w)) if w.is_curved() => {
                 w.at(if from_end { w.length() - along } else { along }, across)
             }
             (RefAnchor::Line { from_end, along, across }, _) => {
@@ -209,7 +210,7 @@ impl Project {
             (RefAnchor::Local { x, y }, ElementKind::Component(c)) => from_local(c.position, c.rotation_deg, x, y),
             (
                 RefAnchor::Hosted { along, across },
-                ElementKind::Door(h) | ElementKind::Window(h) | ElementKind::Niche(h),
+                ElementKind::Door(h) | ElementKind::Window(h) | ElementKind::Niche(h) | ElementKind::WallOpening(h),
             ) => {
                 let (center, u) = self.opening_frame(h)?;
                 center + u * along + u.perp() * across
@@ -240,13 +241,13 @@ impl Project {
     /// position or its opening's center).
     fn base_point(&self, e: &Element) -> Option<DVec2> {
         match &e.kind {
-            ElementKind::Wall(w) if w.arc().is_some() => Some(w.point_at(w.length() / 2.0)),
+            ElementKind::Wall(w) if w.is_curved() => Some(w.point_at(w.length() / 2.0)),
             ElementKind::Wall(_) | ElementKind::Beam(_) | ElementKind::Grid(_) => {
                 crate::wall_ops::line_of(e).map(|(a, b)| (a + b) / 2.0)
             }
             ElementKind::Column(c) => Some(c.position),
             ElementKind::Component(c) => Some(c.position),
-            ElementKind::Door(h) | ElementKind::Window(h) | ElementKind::Niche(h) => {
+            ElementKind::Door(h) | ElementKind::Window(h) | ElementKind::Niche(h) | ElementKind::WallOpening(h) => {
                 self.opening_frame(h).map(|(center, _)| center)
             }
             _ => None,
@@ -277,7 +278,7 @@ impl Project {
             ElementKind::Column(c) => level + c.base_offset,
             ElementKind::Component(c) => level + c.base_offset,
             ElementKind::Beam(b) => self.beam_z(e, b).1,
-            ElementKind::Door(h) | ElementKind::Window(h) | ElementKind::Niche(h) => {
+            ElementKind::Door(h) | ElementKind::Window(h) | ElementKind::Niche(h) | ElementKind::WallOpening(h) => {
                 let host = self.element(h.host);
                 let wall_base = host.and_then(|x| x.as_wall().map(|w| self.wall_base_z(x, w))).unwrap_or(level);
                 wall_base + h.sill_height
@@ -304,7 +305,58 @@ fn from_local(position: DVec2, rotation_deg: f64, x: f64, y: f64) -> DVec2 {
     position + DVec2::from_angle(rotation_deg.to_radians()).rotate(DVec2::new(x, y))
 }
 
+/// How many rounds of moves locked dimensions may cause in one edit (a
+/// chain of locked dimensions moves one element per round).
+const MAX_LOCK_ROUNDS: usize = 64;
+
 impl crate::EditCtx<'_> {
+    /// Keep locked dimensions at their values (#447): where this edit moved
+    /// the element at one end of a locked dimension in a plan and not the
+    /// element at the other, that one is moved along the dimension by what
+    /// it lacks, in the same transaction; it may move others in turn. A lock
+    /// whose two ends moved, or whose other element is pinned, is left
+    /// broken, and the engine refuses the edit (see [`crate::Dimension::breaks_lock`]).
+    pub(crate) fn hold_locked_dimensions(&mut self) {
+        for _ in 0..MAX_LOCK_ROUNDS {
+            let project = self.project();
+            let moved = |id: ElementId| self.has_changed(id);
+            let mut moves: Vec<(ElementId, DVec2)> = Vec::new();
+            for e in project.elements.values() {
+                let ElementKind::Dimension(d) = &e.kind else { continue };
+                let (Some(value), true) = (d.locked, d.can_lock()) else { continue };
+                let Some(view) = project.view(d.view).filter(|v| v.is_plan()) else { continue };
+                let [Some(ra), Some(rb)] = d.refs else { continue };
+                let (Some(ea), Some(eb)) = (ra.element(), rb.element()) else { continue };
+                let (Some(pa), Some(pb)) =
+                    (project.resolve_in_view(&ra, view, d.a), project.resolve_in_view(&rb, view, d.b))
+                else {
+                    continue;
+                };
+                let Some(dir) = d.direction() else { continue };
+                // The dimension keeps its sense: the value is measured from `a` towards `b`.
+                let sign = if (d.b - d.a).dot(dir) < 0.0 { -1.0 } else { 1.0 };
+                let error = (pb - pa).dot(dir) - sign * value;
+                if error.abs() <= crate::element::LOCK_TOLERANCE * 0.1 || !error.is_finite() {
+                    continue;
+                }
+                let (target, shift) = match (moved(ea), moved(eb)) {
+                    (true, false) => (eb, -dir * error),
+                    (false, true) => (ea, dir * error),
+                    _ => continue,
+                };
+                if !project.is_pinned(target) && !moves.iter().any(|(id, _)| *id == target) {
+                    moves.push((target, shift));
+                }
+            }
+            if moves.is_empty() {
+                return;
+            }
+            for (id, shift) in moves {
+                self.transform_elements(&[id], &crate::PlanTransform::translate(shift));
+            }
+        }
+    }
+
     /// Move the referenced ends of every dimension to their targets'
     /// current points (and an angle's vertex to the intersection of its
     /// lines); references to deleted targets are dropped (the end stays
@@ -398,6 +450,7 @@ mod tests {
             offset: 1.0,
             kind: DimensionKind::Linear { dir: DVec2::X },
             refs: [Some(r), None],
+            locked: None,
         };
         let id = doc.edit("dim", |e| {
             let el = crate::Element {
@@ -412,6 +465,7 @@ mod tests {
                 phase_demolished: None,
                 design_option: None,
                 paints: Vec::new(),
+                plugin_data: Default::default(),
             };
             e.add_element(el)
         });
@@ -495,7 +549,15 @@ mod tests {
         let view = p.views.values().find(|v| v.is_plan()).map(|v| v.id).unwrap();
         let level = p.levels[0].id;
         let ty = p.default_type(crate::Category::Dimension).unwrap();
-        let dim = Dimension { view, a, b, offset: 0.5, kind: DimensionKind::Angular { vertex: corner, rays }, refs };
+        let dim = Dimension {
+            view,
+            a,
+            b,
+            offset: 0.5,
+            kind: DimensionKind::Angular { vertex: corner, rays },
+            refs,
+            locked: None,
+        };
         let id = doc.edit("dim", |e| {
             e.add_element(crate::Element {
                 id: crate::ElementId(0),
@@ -509,6 +571,7 @@ mod tests {
                 phase_demolished: None,
                 design_option: None,
                 paints: Vec::new(),
+                plugin_data: Default::default(),
             })
         });
         assert!((self::dim(&doc, id).value().to_degrees() - 90.0).abs() < 1e-9);
@@ -553,6 +616,7 @@ mod tests {
             offset: 1.0,
             kind: DimensionKind::Linear { dir: DVec2::Y },
             refs,
+            locked: None,
         };
         let id = doc.edit("dim", |e| {
             e.add_element(crate::Element {
@@ -567,6 +631,7 @@ mod tests {
                 phase_demolished: None,
                 design_option: None,
                 paints: Vec::new(),
+                plugin_data: Default::default(),
             })
         });
         let height = |doc: &Document| self::dim(doc, id).value();
@@ -612,6 +677,7 @@ mod tests {
                 offset: 1.0,
                 kind: DimensionKind::Aligned,
                 refs: [Some(r), None],
+                locked: None,
             };
             let id = doc.edit("dim", |e| {
                 let id = crate::ElementId(e.alloc_id());
@@ -627,6 +693,7 @@ mod tests {
                     phase_demolished: None,
                     design_option: None,
                     paints: Vec::new(),
+                    plugin_data: Default::default(),
                 })
             });
             out.push((id, p));

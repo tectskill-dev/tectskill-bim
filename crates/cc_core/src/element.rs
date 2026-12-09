@@ -30,6 +30,9 @@ pub struct Element {
     /// Faces painted with a material of their own (see [`crate::paint`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paints: Vec<crate::paint::FacePaint>,
+    /// Data plugins keep on the element, by plugin id (see [`crate::plugin_data`]).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub plugin_data: crate::plugin_data::PluginData,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -40,6 +43,10 @@ pub enum ElementKind {
     /// A recess in one face of its host wall (the left one; the right with
     /// `flip_facing`), as deep as its type says: see [`crate::openings`].
     Niche(Hosted),
+    /// A plain hole through its host wall (a passage with no door or
+    /// frame), as wide and tall as its type says: see
+    /// [`crate::openings::wall_opening_def`].
+    WallOpening(Hosted),
     Floor(Floor),
     Ceiling(Ceiling),
     Roof(Roof),
@@ -74,6 +81,8 @@ pub enum ElementKind {
     Sweep(crate::profile_sweep::Sweep),
     /// A vertical opening through floors, ceilings and roofs.
     Shaft(crate::shaft::Shaft),
+    /// A marker of interior elevations in a plan (see [`crate::interior`]).
+    InteriorMarker(crate::interior::InteriorMarker),
     /// A parametric steel building: it owns the columns and beams of its frames.
     SteelBuilding(Box<crate::steel_building::SteelBuilding>),
     /// A parametric truss: it owns the beams and columns of its chords and web.
@@ -112,6 +121,7 @@ impl Element {
             ElementKind::Door(_) => Category::Door,
             ElementKind::Window(_) => Category::Window,
             ElementKind::Niche(_) => Category::Niche,
+            ElementKind::WallOpening(_) => Category::WallOpening,
             ElementKind::Floor(_) => Category::Floor,
             ElementKind::Ceiling(_) => Category::Ceiling,
             ElementKind::Roof(_) => Category::Roof,
@@ -136,6 +146,7 @@ impl Element {
             ElementKind::Mass(_) => Category::Mass,
             ElementKind::Sweep(_) => Category::Sweep,
             ElementKind::Shaft(_) => Category::Shaft,
+            ElementKind::InteriorMarker(_) => Category::InteriorMarker,
             ElementKind::SteelBuilding(_) => Category::SteelBuilding,
             ElementKind::Truss(_) => Category::Truss,
             ElementKind::Bracing(_) => Category::Bracing,
@@ -243,14 +254,18 @@ impl Element {
 
     pub fn as_hosted(&self) -> Option<&Hosted> {
         match &self.kind {
-            ElementKind::Door(h) | ElementKind::Window(h) | ElementKind::Niche(h) => Some(h),
+            ElementKind::Door(h) | ElementKind::Window(h) | ElementKind::Niche(h) | ElementKind::WallOpening(h) => {
+                Some(h)
+            }
             _ => None,
         }
     }
 
     pub fn as_hosted_mut(&mut self) -> Option<&mut Hosted> {
         match &mut self.kind {
-            ElementKind::Door(h) | ElementKind::Window(h) | ElementKind::Niche(h) => Some(h),
+            ElementKind::Door(h) | ElementKind::Window(h) | ElementKind::Niche(h) | ElementKind::WallOpening(h) => {
+                Some(h)
+            }
             _ => None,
         }
     }
@@ -342,6 +357,9 @@ impl Element {
             ElementKind::Wall(w) => {
                 w.start += delta;
                 w.end += delta;
+                if let Some(spline) = &mut w.spline {
+                    spline.map(|p| p + delta);
+                }
             }
             ElementKind::Floor(f) => {
                 f.boundary.iter_mut().chain(f.openings.iter_mut().flatten()).for_each(|p| *p += delta)
@@ -391,6 +409,7 @@ impl Element {
             ElementKind::Railing(r) => r.path.iter_mut().for_each(|p| *p += delta),
             ElementKind::Sweep(s) => s.path.iter_mut().for_each(|p| *p += delta),
             ElementKind::Shaft(s) => s.outline.iter_mut().for_each(|p| *p += delta),
+            ElementKind::InteriorMarker(m) => m.position += delta,
             ElementKind::SteelBuilding(b) => b.origin += delta,
             ElementKind::Truss(t) => {
                 t.start += delta;
@@ -426,6 +445,7 @@ impl Element {
             ElementKind::Door(_)
             | ElementKind::Window(_)
             | ElementKind::Niche(_)
+            | ElementKind::WallOpening(_)
             | ElementKind::Rebar(_)
             | ElementKind::Valve(_)
             | ElementKind::Connection(_) => {}
@@ -518,6 +538,22 @@ pub struct Wall {
     /// Adjustments to the grid of a curtain wall type (ignored by other types).
     #[serde(default, skip_serializing_if = "crate::curtain::CurtainEdits::is_empty")]
     pub curtain: crate::curtain::CurtainEdits,
+    /// The outline of its face in its own elevation plane, when its base or
+    /// top is not level (straight walls only; see [`crate::wall_profile`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<crate::wall_profile::WallProfile>,
+    /// A spline wall: its location line as a smooth free-form curve from
+    /// `start` to `end`, which every edit keeps at the curve's ends (see
+    /// [`crate::wall_spline`]); the wall then has no bulge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spline: Option<crate::wall_spline::WallSpline>,
+    /// Upright or leaning (see [`crate::wall_slant`]).
+    #[serde(default, skip_serializing_if = "crate::wall_slant::CrossSection::is_vertical")]
+    pub cross_section: crate::wall_slant::CrossSection,
+    /// A slanted wall's lean from the vertical, degrees: positive toward its
+    /// exterior (left) face, negative toward its interior face.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub slant_angle: f64,
 }
 
 impl Default for Wall {
@@ -536,25 +572,49 @@ impl Default for Wall {
             bulge: 0.0,
             attach_top: None,
             curtain: Default::default(),
+            profile: None,
+            spline: None,
+            cross_section: Default::default(),
+            slant_angle: 0.0,
         }
     }
 }
 
 impl Wall {
-    /// The arc of the location line (`None` for a straight wall).
+    /// The arc of the location line (`None` for a straight wall and for a
+    /// spline wall).
     pub fn arc(&self) -> Option<crate::arc::Arc> {
+        if self.spline.is_some() {
+            return None;
+        }
         crate::arc::Arc::from_bulge(self.start, self.end, self.bulge)
     }
 
-    /// Length of the location line (along the arc for arc walls).
+    /// The flattened location line of a spline wall (`None` for the others,
+    /// and for a spline that makes no curve).
+    pub fn spline_path(&self) -> Option<crate::wall_spline::WallPath> {
+        self.spline.as_ref()?.path()
+    }
+
+    /// Whether the location line is an arc or a spline.
+    pub fn is_curved(&self) -> bool {
+        self.spline.is_some() || self.arc().is_some()
+    }
+
+    /// Length of the location line (along the arc for arc walls, along the
+    /// flattened curve for spline walls).
     pub fn length(&self) -> f64 {
+        if let Some(path) = self.spline_path() {
+            return path.length();
+        }
         match self.arc() {
             Some(a) => a.length(),
             None => self.start.distance(self.end),
         }
     }
 
-    /// Unit direction from start to end (X axis if degenerate): the chord of an arc wall.
+    /// Unit direction from start to end (X axis if degenerate): the chord
+    /// of an arc wall or a spline wall.
     pub fn direction(&self) -> DVec2 {
         (self.end - self.start).try_normalize().unwrap_or(DVec2::X)
     }
@@ -566,6 +626,9 @@ impl Wall {
 
     /// Direction of the location line `distance` along it.
     pub fn tangent_at(&self, distance: f64) -> DVec2 {
+        if let Some(path) = self.spline_path() {
+            return path.tangent(distance);
+        }
         match self.arc() {
             Some(a) => a.tangent(distance),
             None => self.direction(),
@@ -583,6 +646,9 @@ impl Wall {
 
     /// The point `along` the location line and `across` to its left.
     pub fn at(&self, along: f64, across: f64) -> DVec2 {
+        if let Some(path) = self.spline_path() {
+            return path.at(along, across);
+        }
         match self.arc() {
             Some(a) => a.at(along, across),
             None => self.start + self.direction() * along + self.normal() * across,
@@ -592,6 +658,9 @@ impl Wall {
     /// Distance along the wall of the projection of `p`, and the signed
     /// perpendicular distance (positive on the left).
     pub fn project(&self, p: DVec2) -> (f64, f64) {
+        if let Some(path) = self.spline_path() {
+            return path.locate(p);
+        }
         if let Some(a) = self.arc() {
             return a.locate(p);
         }
@@ -600,7 +669,8 @@ impl Wall {
     }
 
     /// The location line moved `distance` to its left (concentric for arc
-    /// walls, which keep their bulge).
+    /// walls, which keep their bulge; the ends of the offset curve for
+    /// spline walls).
     pub fn offset_line(&self, distance: f64) -> (DVec2, DVec2) {
         (self.at(0.0, distance), self.at(self.length(), distance))
     }
@@ -720,20 +790,34 @@ pub struct Roof {
     /// footprint; pitched roofs slope down to their eaves too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub holes: Vec<Vec<DVec2>>,
-    /// Slope of each footprint edge (edge `i` from point `i` to `i + 1`) that
-    /// differs from the shape's, for gable and hip roofs: `Some(0.0)` makes
-    /// the edge a gable end, `Some(s)` an eave rising at `s`; missing or
-    /// `None` entries follow the shape.
     /// Openings cut by shafts, kept in step with them by every edit (see
     /// [`crate::shaft`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cuts: Vec<Vec<DVec2>>,
+    /// Slope of each footprint edge (edge `i` from point `i` to `i + 1`) that
+    /// differs from the shape's, for gable and hip roofs: `Some(0.0)` makes
+    /// the edge a gable end, `Some(s)` an eave rising at `s`; missing or
+    /// `None` entries follow the shape.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub edge_slopes: Vec<Option<f64>>,
+    /// Overhang of each footprint edge (meters, as `edge_slopes`) that
+    /// differs from `overhang`; missing or `None` entries take `overhang`.
+    /// The roof planes stay where `overhang` puts them (see
+    /// `cc_geom::roofs`): an edge's own overhang moves its eave along its
+    /// plane, lower when it reaches further out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edge_overhangs: Vec<Option<f64>>,
     /// The curves the outline was drawn with (see [`crate::sketch`]); dropped
     /// when the outline is edited without them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sketch: Option<crate::sketch::Sketch>,
+    /// The roof this one is joined to (a cross wing or bay against a main
+    /// roof): its end runs on into that roof, or is cut, until it meets its
+    /// surface, and that roof is cut away under it (see `cc_geom::roof_join`).
+    /// Cleared when that roof goes, is not a roof, or would close a loop of
+    /// joins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join_to: Option<ElementId>,
 }
 
 impl Roof {
@@ -747,7 +831,9 @@ impl Roof {
             holes: Vec::new(),
             cuts: Vec::new(),
             edge_slopes: Vec::new(),
+            edge_overhangs: Vec::new(),
             sketch: None,
+            join_to: None,
         }
     }
 
@@ -756,10 +842,51 @@ impl Roof {
         self.edge_slopes.get(i).copied().flatten()
     }
 
+    /// The overhang set on footprint edge `i`, if any.
+    pub fn edge_overhang(&self, i: usize) -> Option<f64> {
+        self.edge_overhangs.get(i).copied().flatten()
+    }
+
+    /// The overhang of footprint edge `i`: its own, else the roof's.
+    pub fn overhang_of(&self, i: usize) -> f64 {
+        self.edge_overhang(i).unwrap_or(self.overhang)
+    }
+
+    /// Whether any edge has an overhang of its own.
+    pub fn has_edge_overhangs(&self) -> bool {
+        self.edge_overhangs.iter().any(Option::is_some)
+    }
+
+    /// Set (or, with `None`, clear) the overhang of edge `i`, keeping no
+    /// trailing empty entries.
+    pub fn set_edge_overhang(&mut self, i: usize, overhang: Option<f64>) {
+        set_edge_value(&mut self.edge_overhangs, i, overhang);
+    }
+
+    /// Set (or, with `None`, clear) the slope of edge `i`, keeping no
+    /// trailing empty entries.
+    pub fn set_edge_slope(&mut self, i: usize, slope: Option<f64>) {
+        set_edge_value(&mut self.edge_slopes, i, slope);
+    }
+
     /// Plan area: the footprint less its openings.
     pub fn area(&self) -> f64 {
         (polygon_area(&self.footprint) - self.holes.iter().chain(&self.cuts).map(|h| polygon_area(h)).sum::<f64>())
             .max(0.0)
+    }
+}
+
+/// Set entry `i` of a per-edge list, growing it with `None`s, then drop the
+/// trailing `None`s.
+fn set_edge_value(values: &mut Vec<Option<f64>>, i: usize, value: Option<f64>) {
+    if values.len() <= i {
+        values.resize(i + 1, None);
+    }
+    if let Some(v) = values.get_mut(i) {
+        *v = value;
+    }
+    while values.last().is_some_and(Option::is_none) {
+        values.pop();
     }
 }
 
@@ -782,6 +909,9 @@ pub struct Grid {
     pub start: DVec2,
     pub end: DVec2,
     pub name: String,
+    /// The ends with a bubble, instead of its type's (see [`crate::grid::GridStyle`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends: Option<crate::grid::BubbleEnds>,
 }
 
 /// A text note in one view, in that view's drawing coordinates (like
@@ -866,6 +996,9 @@ impl LeaderSymbol {
     }
 }
 
+/// How far a locked dimension may drift from its value (meters).
+pub const LOCK_TOLERANCE: f64 = 1e-6;
+
 /// A dimension in one view, in that view's drawing coordinates. What `a`,
 /// `b` and `offset` mean depends on the [`DimensionKind`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -881,6 +1014,12 @@ pub struct Dimension {
     /// Elements the ends `a` and `b` follow (associative dimension).
     #[serde(default)]
     pub refs: [Option<crate::DimRef>; 2],
+    /// A locked dimension keeps this value (meters): when an edit moves the
+    /// element at one end, the element at the other end moves with it, and
+    /// an edit that would change the value otherwise is refused (#447).
+    /// Only a dimension that [`Dimension::can_lock`] in a plan is locked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked: Option<f64>,
 }
 
 /// How a dimension measures.
@@ -934,6 +1073,18 @@ impl Dimension {
         self.refs.iter_mut().chain(rays.iter_mut())
     }
 
+    /// Whether the dimension can be locked: a linear or aligned one whose
+    /// two ends follow elements (not levels).
+    pub fn can_lock(&self) -> bool {
+        matches!(self.kind, DimensionKind::Aligned | DimensionKind::Linear { .. })
+            && self.refs.iter().all(|r| r.and_then(|r| r.element()).is_some())
+    }
+
+    /// Whether the dimension is locked and no longer shows its locked value.
+    pub fn breaks_lock(&self) -> bool {
+        self.locked.is_some_and(|v| (self.value() - v).abs() > LOCK_TOLERANCE)
+    }
+
     /// Whether any end or ray follows an element.
     pub fn is_associated(&self) -> bool {
         let rays = match &self.kind {
@@ -970,6 +1121,51 @@ pub struct Column {
     /// A load-bearing column; an architectural one (off) is cut by the walls it is joined with.
     #[serde(default = "yes")]
     pub structural: bool,
+    /// What holds a structural column at its base, where it rests on a
+    /// support (the analytical model's restraint there).
+    #[serde(default)]
+    pub base_support: BaseSupport,
+}
+
+/// The support at a column's base in the analytical model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum BaseSupport {
+    /// Translations and rotations held.
+    #[default]
+    Fixed,
+    /// Translations held, rotations free.
+    Pinned,
+}
+
+impl BaseSupport {
+    pub const ALL: [BaseSupport; 2] = [BaseSupport::Fixed, BaseSupport::Pinned];
+
+    /// The name commands and exports use.
+    pub fn code(self) -> &'static str {
+        match self {
+            BaseSupport::Fixed => "fixed",
+            BaseSupport::Pinned => "pinned",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|s| s.code().eq_ignore_ascii_case(code))
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            BaseSupport::Fixed => "base-support-fixed",
+            BaseSupport::Pinned => "base-support-pinned",
+        }
+    }
+
+    /// The degrees of freedom held, in global axes: `[ux, uy, uz, rx, ry, rz]`.
+    pub fn restraint(self) -> [bool; 6] {
+        match self {
+            BaseSupport::Fixed => [true; 6],
+            BaseSupport::Pinned => [true, true, true, false, false, false],
+        }
+    }
 }
 
 /// Which line across a beam's section its `start`-`end` location line follows.
@@ -1285,21 +1481,70 @@ pub mod wall_bars {
     }
 }
 
+/// The two hooks that close a stirrup: both at one corner, each bent into
+/// the section by `angle` degrees around a pin three bar diameters across,
+/// then running straight for `tail` bar diameters (at least
+/// [`StirrupHooks::MIN_TAIL_LENGTH`]). They count in the stirrup's length.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct StirrupHooks {
+    pub angle: f64,
+    pub tail: f64,
+}
+
+impl Default for StirrupHooks {
+    /// 135 degree hooks with straight ends of 10 bar diameters.
+    fn default() -> Self {
+        Self { angle: 135.0, tail: 10.0 }
+    }
+}
+
+impl StirrupHooks {
+    /// The angles a hook may be bent by, degrees (as a tie's).
+    pub const ANGLES: std::ops::RangeInclusive<f64> = wall_bars::HOOK_ANGLES;
+    /// Longest straight end, bar diameters.
+    pub const MAX_TAIL: f64 = 100.0;
+    /// Shortest straight end, meters (as a tie's hooks).
+    pub const MIN_TAIL_LENGTH: f64 = 0.05;
+
+    /// Whether the values are usable: an angle in [`Self::ANGLES`] and a
+    /// finite tail from 0 to [`Self::MAX_TAIL`] diameters.
+    pub fn is_valid(&self) -> bool {
+        Self::ANGLES.contains(&self.angle) && self.tail.is_finite() && (0.0..=Self::MAX_TAIL).contains(&self.tail)
+    }
+
+    /// The straight end of a hook of a bar `diameter` thick, meters.
+    pub fn tail_length(&self, diameter: f64) -> f64 {
+        (self.tail * diameter).max(Self::MIN_TAIL_LENGTH)
+    }
+}
+
 /// How a set of bars is laid out in its host.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum RebarLayout {
     /// `count` bars running along the host, on `face`.
     Longitudinal { face: BarFace, count: u32 },
-    /// Closed stirrups (ties) around the section every `spacing` along the host.
-    Stirrups { spacing: f64 },
+    /// Closed stirrups (ties) around the section every `spacing` along the
+    /// host, closed by `hooks` at one corner (none: the closed outline alone,
+    /// as sets made before stirrups had hooks are measured).
+    Stirrups {
+        spacing: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hooks: Option<StirrupHooks>,
+    },
     /// Side (skin) bars running along a beam on both side faces, between its
     /// top and bottom bars: `count` on each face, or with a count of 0 as
     /// many as keep them at most `spacing` apart over the height.
     Sides { count: u32, spacing: f64 },
     /// Cross-ties of a column every `spacing` up it: a straight bar with a
     /// hook at each end from every bar of its longitudinal set that is not
-    /// at a corner, across the section to the bar opposite.
-    Ties { spacing: f64 },
+    /// at a corner, across the section to the bar opposite. With `faces`,
+    /// only from the bars on those faces of the section (their indices in
+    /// the order the column's bars are given face by face); empty for all.
+    Ties {
+        spacing: f64,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        faces: Vec<u32>,
+    },
     /// Horizontal bars near one face of a wall (ring bars in an arc wall),
     /// spaced up the wall by `zones` from its base. `inner` puts them inside
     /// the vertical bars of that face instead of outside them.
@@ -1400,6 +1645,88 @@ pub enum RebarLayout {
         #[serde(default)]
         diagonals: bool,
     },
+    /// The bottom bars of a pile cap over its piles, laid out for whatever
+    /// layout the cap's type has: in a cap of three or four piles, a band of
+    /// `count` bars between each two neighbouring piles (along the sides of
+    /// the triangle or the square, and with `diagonals` across a square's
+    /// diagonals too), as wide as a pile; in a cap of two piles or of a line,
+    /// `count` bars along the line of the piles across the cap's width; in
+    /// any other (a single pile, a round or a ring cap) a mesh of bars
+    /// `spacing` apart both ways. They lie on the piles' heads, at least the
+    /// cover above the cap's bottom, and their ends turn up the side faces by
+    /// `bend` (at most to the top less the cover; 0 for straight ends).
+    CapBottom {
+        count: u32,
+        spacing: f64,
+        #[serde(default)]
+        diagonals: bool,
+        #[serde(default)]
+        bend: f64,
+    },
+    /// The top mesh of a pile cap: bars `spacing` apart both ways under its
+    /// top, their ends turned down the side faces by `bend` (0: straight).
+    CapTop {
+        spacing: f64,
+        #[serde(default)]
+        bend: f64,
+    },
+    /// The side (skin) bars of a pile cap: horizontal closed loops around
+    /// its outline (around both faces of a ring), at most `spacing` apart
+    /// over the height between its bottom and top bars, closed by `hooks` at
+    /// a corner as stirrups are (none: the closed loop alone).
+    CapSides {
+        spacing: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hooks: Option<StirrupHooks>,
+    },
+    /// The longitudinal bars of a pile around its section: `count` of them,
+    /// or with a count of 0 as many as keep them at most `spacing` apart,
+    /// from `length` below the pile's head (0: down to its toe, less the
+    /// cover) to `projection` above it, into the cap (under a cap, at most up
+    /// to the cap's top less the cover).
+    PileLongitudinal {
+        count: u32,
+        #[serde(default)]
+        spacing: f64,
+        #[serde(default)]
+        length: f64,
+        #[serde(default)]
+        projection: f64,
+    },
+    /// A spiral (a helix) around a pile's bars, rising `pitch` each turn,
+    /// from the cover below the pile's head down `length` (0: the whole
+    /// pile, to the cover above its toe); in a square pile, on the circle
+    /// inside its sides.
+    PileSpiral {
+        pitch: f64,
+        #[serde(default)]
+        length: f64,
+    },
+    /// Closed ties around a pile's bars every `spacing`, from the pile's
+    /// head down `length` (0: the whole pile), closed by `hooks` at a corner
+    /// as stirrups are (none: the closed loop alone).
+    PileTies {
+        spacing: f64,
+        #[serde(default)]
+        length: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hooks: Option<StirrupHooks>,
+    },
+}
+
+/// Limits of the reinforcement of pile caps and piles.
+pub mod pile_bars {
+    /// Most bars in one band of a cap's bottom bars.
+    pub const MAX_BAND: u32 = 50;
+    /// Most bars around a pile.
+    pub const MAX_AROUND: u32 = 200;
+    /// Longest bent end of a cap's bars, and longest projection of a pile's
+    /// bars above its head, meters.
+    pub const MAX_BEND: f64 = 10.0;
+    /// Longest reinforced length of a pile, meters (the longest pile).
+    pub const MAX_LENGTH: f64 = crate::pile::MAX_PILE_LENGTH;
+    /// Largest pitch of a spiral, meters.
+    pub const MAX_PITCH: f64 = 2.0;
 }
 
 /// Limits of slab reinforcement.
@@ -1446,6 +1773,10 @@ impl FaceBars {
 }
 
 impl RebarLayout {
+    /// Highest number of faces of a column's section listed for its ties
+    /// ([`crate::FaceBars::MAX_FACES`], the most faces bars are given by).
+    pub const MAX_TIE_FACES: usize = crate::FaceBars::MAX_FACES;
+
     /// Whether the bars run along the host (and so may be spliced).
     pub fn runs_along(&self) -> bool {
         !matches!(
@@ -1455,6 +1786,28 @@ impl RebarLayout {
                 | RebarLayout::WallTies { .. }
                 | RebarLayout::SlabTrim { .. }
                 | RebarLayout::StripTransverse { .. }
+                | RebarLayout::CapSides { .. }
+                | RebarLayout::PileSpiral { .. }
+                | RebarLayout::PileTies { .. }
+        )
+    }
+
+    /// Whether the set is one of a pile cap's own (bottom, top or side bars).
+    pub fn in_cap(&self) -> bool {
+        matches!(self, RebarLayout::CapBottom { .. } | RebarLayout::CapTop { .. } | RebarLayout::CapSides { .. })
+    }
+
+    /// Whether a pile cap may host the set: its own layouts, and stirrups
+    /// (laid out across a cap of two piles or of a line, as a beam's).
+    pub fn fits_cap(&self) -> bool {
+        self.in_cap() || matches!(self, RebarLayout::Stirrups { .. })
+    }
+
+    /// Whether the set reinforces a pile.
+    pub fn in_pile(&self) -> bool {
+        matches!(
+            self,
+            RebarLayout::PileLongitudinal { .. } | RebarLayout::PileSpiral { .. } | RebarLayout::PileTies { .. }
         )
     }
 
@@ -1516,9 +1869,12 @@ impl RebarLayout {
     /// Whether the values are usable (finite and within their limits).
     pub fn is_valid(&self) -> bool {
         let spaced = |s: f64| s.is_finite() && s >= wall_bars::MIN_SPACING;
+        let bend_ok = |v: f64| v.is_finite() && (0.0..=pile_bars::MAX_BEND).contains(&v);
+        let length_ok = |v: f64| v.is_finite() && (0.0..=pile_bars::MAX_LENGTH).contains(&v);
         match self {
             RebarLayout::Longitudinal { count, .. } => (1..=200).contains(count),
-            RebarLayout::Stirrups { spacing } | RebarLayout::Ties { spacing } => spaced(*spacing),
+            RebarLayout::Stirrups { spacing, hooks } => spaced(*spacing) && hooks.is_none_or(|h| h.is_valid()),
+            RebarLayout::Ties { spacing, .. } => spaced(*spacing),
             RebarLayout::Sides { count, spacing } => {
                 *count <= 200 && spacing.is_finite() && (*count > 0 || spaced(*spacing))
             }
@@ -1562,16 +1918,70 @@ impl RebarLayout {
                     && (1..=wall_bars::MAX_EVERY).contains(every_vertical)
                     && hooks.iter().all(|a| wall_bars::HOOK_ANGLES.contains(a))
             }
+            RebarLayout::CapBottom { count, spacing, bend, .. } => {
+                (1..=pile_bars::MAX_BAND).contains(count) && spaced(*spacing) && bend_ok(*bend)
+            }
+            RebarLayout::CapTop { spacing, bend } => spaced(*spacing) && bend_ok(*bend),
+            RebarLayout::CapSides { spacing, hooks } => spaced(*spacing) && hooks.is_none_or(|h| h.is_valid()),
+            RebarLayout::PileLongitudinal { count, spacing, length, projection } => {
+                *count <= pile_bars::MAX_AROUND
+                    && spacing.is_finite()
+                    && (*count > 0 || spaced(*spacing))
+                    && length_ok(*length)
+                    && bend_ok(*projection)
+            }
+            RebarLayout::PileSpiral { pitch, length } => {
+                pitch.is_finite()
+                    && (wall_bars::MIN_SPACING..=pile_bars::MAX_PITCH).contains(pitch)
+                    && length_ok(*length)
+            }
+            RebarLayout::PileTies { spacing, length, hooks } => {
+                spaced(*spacing) && length_ok(*length) && hooks.is_none_or(|h| h.is_valid())
+            }
+        }
+    }
+}
+
+/// How much higher every other vertical bar of a column is spliced, so
+/// that neighbouring bars do not lap at the same heights.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stagger {
+    /// Every bar cut at the same heights.
+    #[default]
+    None,
+    /// Half the lap higher (following the lap when it changes).
+    HalfLap,
+    /// This much higher, meters.
+    Offset(f64),
+}
+
+impl Stagger {
+    pub fn is_none(&self) -> bool {
+        matches!(self, Stagger::None)
+    }
+
+    /// The offset in meters for splices lapping by `lap` (0 for none).
+    pub fn offset(&self, lap: f64) -> f64 {
+        match self {
+            Stagger::None => 0.0,
+            Stagger::HalfLap => lap * 0.5,
+            Stagger::Offset(o) => *o,
         }
     }
 }
 
 /// Lap splices: a bar longer than `max_length` (the stock length) is made of
 /// pieces overlapping by `lap`, the splices of neighbouring bars staggered.
+/// In a column, `stagger` moves the splices of every other vertical bar up.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Splice {
     pub max_length: f64,
     pub lap: f64,
+    /// How much higher every other vertical bar of a column is spliced
+    /// (see [`Rebar::column_pieces`]); beams stagger their own way.
+    #[serde(default, skip_serializing_if = "Stagger::is_none")]
+    pub stagger: Stagger,
 }
 
 impl Splice {
@@ -1579,9 +1989,19 @@ impl Splice {
     pub const MIN_LENGTH: f64 = 1.0;
     pub const MIN_LAP: f64 = 0.05;
 
+    /// Whole bars past `max_length` lapping by `lap`, not staggered.
+    pub fn new(max_length: f64, lap: f64) -> Splice {
+        Splice { max_length, lap, stagger: Stagger::None }
+    }
+
     /// Usable: finite, a stock of at least [`Self::MIN_LENGTH`] and a lap
-    /// from [`Self::MIN_LAP`] to half the stock.
+    /// from [`Self::MIN_LAP`] to half the stock, and a usable stagger.
     pub fn is_valid(&self) -> bool {
+        self.lengths_are_valid() && self.stagger_is_valid()
+    }
+
+    /// The stock and the lap alone are usable (see [`Self::is_valid`]).
+    pub fn lengths_are_valid(&self) -> bool {
         self.max_length.is_finite()
             && self.lap.is_finite()
             && self.max_length >= Self::MIN_LENGTH
@@ -1589,16 +2009,47 @@ impl Splice {
             && self.lap <= self.max_length * 0.5
     }
 
+    /// The largest stagger offset, meters: half of what a piece holds past
+    /// its lap, `(max_length - lap) / 2`. Half a lap always fits, since a
+    /// lap is at most half the stock.
+    pub fn max_stagger(&self) -> f64 {
+        (self.max_length - self.lap) * 0.5
+    }
+
+    /// A stagger offset, when given, is finite, above zero and at most
+    /// [`Self::max_stagger`].
+    pub fn stagger_is_valid(&self) -> bool {
+        match self.stagger {
+            Stagger::None | Stagger::HalfLap => true,
+            Stagger::Offset(o) => o.is_finite() && o > 0.0 && o <= self.max_stagger() + 1e-9,
+        }
+    }
+
+    /// The offset of the staggered bars' splices, meters (0: none, or not usable).
+    pub fn stagger_offset(&self) -> f64 {
+        if !self.is_valid() {
+            return 0.0;
+        }
+        self.stagger.offset(self.lap)
+    }
+
+    /// Fewest pieces of at most `max_length` lapping by `lap` covering
+    /// `length` when each may only hold `extra` more (at least 2).
+    fn piece_count(&self, length: f64, extra: f64) -> f64 {
+        let room = (self.max_length - self.lap - extra).max(1e-6);
+        (((length - self.lap) / room) - 1e-9).ceil().clamp(2.0, 10_000.0)
+    }
+
     /// The pieces of bar number `index` of a set, `length` long: `(from,
     /// to)` along it. A bar within the stock length is one piece; a longer
     /// one is cut in the fewest equal pieces, and odd bars are cut half a
     /// piece off the even ones so that neighbours never splice together.
     pub fn pieces(&self, length: f64, index: usize) -> Vec<(f64, f64)> {
-        if !self.is_valid() || !length.is_finite() || length <= self.max_length + 1e-9 {
+        if !self.lengths_are_valid() || !length.is_finite() || length <= self.max_length + 1e-9 {
             return vec![(0.0, length)];
         }
         // `n` pieces overlapping by `lap` cover `n * pitch + lap`.
-        let n = (((length - self.lap) / (self.max_length - self.lap)) - 1e-9).ceil().clamp(2.0, 10_000.0);
+        let n = self.piece_count(length, 0.0);
         let pitch = (length - self.lap) / n;
         let n = n as usize;
         let shift = if index % 2 == 1 { pitch * 0.5 } else { 0.0 };
@@ -1610,8 +2061,103 @@ impl Splice {
     }
 }
 
-/// A set of reinforcing bars in a beam, column, wall or slab (`host`), `cover`
-/// from its faces; the type gives the bar diameter. The bars follow their host.
+/// Which way the bars of a beam anchored into a support bend at their ends
+/// where the straight length the support leaves them is short of the
+/// anchorage: a 90° hook down or up, none, or `Auto` (down for top bars, up
+/// for bottom bars). Side bars never bend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnchorHook {
+    None,
+    Down,
+    Up,
+    #[default]
+    Auto,
+}
+
+impl AnchorHook {
+    pub const ALL: [AnchorHook; 4] = [AnchorHook::None, AnchorHook::Down, AnchorHook::Up, AnchorHook::Auto];
+
+    /// The name commands take.
+    pub fn code(self) -> &'static str {
+        match self {
+            AnchorHook::None => "none",
+            AnchorHook::Down => "down",
+            AnchorHook::Up => "up",
+            AnchorHook::Auto => "auto",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<AnchorHook> {
+        Self::ALL.into_iter().find(|h| h.code() == code)
+    }
+
+    /// The direction the hook of a bar on `face` bends: 1 up, -1 down, none
+    /// when it does not bend (side bars, or no hooks).
+    pub fn direction(self, face: Option<BarFace>) -> Option<f64> {
+        match (self, face) {
+            (AnchorHook::None, _) | (_, None) => None,
+            (AnchorHook::Down, _) => Some(-1.0),
+            (AnchorHook::Up, _) => Some(1.0),
+            (AnchorHook::Auto, Some(BarFace::Top)) => Some(-1.0),
+            (AnchorHook::Auto, Some(BarFace::Bottom | BarFace::Perimeter)) => Some(1.0),
+        }
+    }
+}
+
+/// The anchorage of a beam's longitudinal or side bars into the supports
+/// (structural columns, pile caps) its ends frame into: the bars run on into
+/// each support, up to its far face less the cover, for at most `length` bar
+/// diameters past its near face; where that is short of the length a bar
+/// bends by a 90° `hook` whose leg makes up the rest (at least
+/// [`Anchorage::MIN_HOOK`] diameters, inside the support). Where another
+/// beam carries on in line from the other side of the support, the bars of
+/// the two run half a lap past its middle instead, so that they lap there.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Anchorage {
+    #[serde(default = "Anchorage::default_length")]
+    pub length: f64,
+    #[serde(default)]
+    pub hook: AnchorHook,
+}
+
+impl Default for Anchorage {
+    /// 40 bar diameters, hooked where they do not fit.
+    fn default() -> Self {
+        Self { length: Self::DEFAULT_LENGTH, hook: AnchorHook::Auto }
+    }
+}
+
+impl Anchorage {
+    /// The anchorage length when none is given, bar diameters: a usual
+    /// basic anchorage of a deformed bar in ordinary concrete, and the lap
+    /// of bars kept whole.
+    pub const DEFAULT_LENGTH: f64 = 40.0;
+    /// Shortest and longest anchorage, bar diameters.
+    pub const MIN_LENGTH: f64 = 10.0;
+    pub const MAX_LENGTH: f64 = 100.0;
+    /// Shortest leg of a hook, bar diameters: the least straight end of a
+    /// 90° hook.
+    pub const MIN_HOOK: f64 = 8.0;
+
+    fn default_length() -> f64 {
+        Self::DEFAULT_LENGTH
+    }
+
+    /// Whether the length is finite and from [`Self::MIN_LENGTH`] to [`Self::MAX_LENGTH`].
+    pub fn is_valid(&self) -> bool {
+        self.length.is_finite() && (Self::MIN_LENGTH..=Self::MAX_LENGTH).contains(&self.length)
+    }
+
+    /// Whether a set of `layout` may be anchored: a beam's longitudinal or side bars.
+    pub fn fits(layout: &RebarLayout) -> bool {
+        matches!(layout, RebarLayout::Longitudinal { .. } | RebarLayout::Sides { .. })
+    }
+}
+
+/// A set of reinforcing bars in a beam, column, wall, slab, footing, pile cap
+/// or pile (`host`), `cover` from its faces; the type gives the bar diameter.
+/// The bars follow their host.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Rebar {
     pub host: ElementId,
@@ -1632,6 +2178,11 @@ pub struct Rebar {
     /// whole one at the joint, instead of meeting end to end.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lap_at_joins: bool,
+    /// A beam's longitudinal or side bars run into the columns and pile caps
+    /// its ends frame into (none: they stop the cover short of its ends).
+    /// At an end joined to another beam `lap_at_joins` applies instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anchorage: Option<Anchorage>,
     /// A column's stirrups as several closed rectangles that overlap, one
     /// around each of the rectangles a section with only square corners is
     /// made of (two in an L or a T, three in a U), instead of one stirrup
@@ -1666,6 +2217,7 @@ impl Rebar {
             splice: None,
             faces: Vec::new(),
             lap_at_joins: false,
+            anchorage: None,
             overlapping: false,
             lifts: Vec::new(),
             partition: String::new(),
@@ -1693,20 +2245,66 @@ impl Rebar {
     /// cut at `lifts`: each runs from a cut (or the base) to `lap` past the
     /// next one (or to the top). Cuts at or above the top are ignored.
     pub fn lift_pieces(lifts: &[f64], height: f64, lap: f64) -> Vec<(f64, f64)> {
-        let lap = if lap.is_finite() { lap.max(0.0) } else { 0.0 };
-        let cuts: Vec<f64> = lifts.iter().copied().filter(|h| *h > 1e-6 && *h < height - 1e-6).collect();
-        let mut out = Vec::with_capacity(cuts.len() + 1);
-        let mut from = 0.0;
-        for cut in cuts.into_iter().take(Self::MAX_LIFTS) {
-            if cut <= from {
-                continue;
-            }
-            out.push((from, (cut + lap).min(height)));
-            from = cut;
-        }
-        out.push((from, height));
-        out
+        let cuts: Vec<f64> =
+            lifts.iter().copied().filter(|h| *h > 1e-6 && *h < height - 1e-6).take(Self::MAX_LIFTS).collect();
+        lapped(&cuts, height, lap)
     }
+
+    /// The pieces `(from, to)` of a vertical bar of a column `height` high
+    /// whose splices lap by `lap`: cut at `lifts`, else in the equal lifts
+    /// of `splice` when the column is taller than its stock, else whole.
+    ///
+    /// A `staggered` bar (every other one around the section) is cut the
+    /// splice's stagger offset higher at every cut: it still runs from the
+    /// base to the top, so its first piece is longer by the offset and its
+    /// last one shorter by it. A cut moved to less than a lap below the top
+    /// is left out, the piece below it then running to the top (never
+    /// longer than a regular piece). With equal lifts the lifts are made
+    /// short enough for the longer first piece to stay within the stock,
+    /// for every bar: `n = ceil((height - lap) / (max_length - lap -
+    /// offset))` pieces (at least 2) at a pitch `p = (height - lap) / n`,
+    /// each `p + lap` long, the staggered bar's first `p + lap + offset`
+    /// and last `p + lap - offset`. Unstaggered, these are the pieces of
+    /// [`Splice::pieces`].
+    pub fn column_pieces(&self, height: f64, lap: f64, staggered: bool) -> Vec<(f64, f64)> {
+        let lap = if lap.is_finite() { lap.max(0.0) } else { 0.0 };
+        let splice = self.splice.filter(Splice::is_valid);
+        let offset = splice.map_or(0.0, |s| s.stagger_offset());
+        let cuts: Vec<f64> = if !self.lifts.is_empty() {
+            self.lifts.iter().copied().filter(|h| *h > 1e-6 && *h < height - 1e-6).take(Self::MAX_LIFTS).collect()
+        } else if let Some(s) = splice
+            && height.is_finite()
+            && height > s.max_length + 1e-9
+        {
+            let n = s.piece_count(height, offset);
+            let pitch = (height - s.lap) / n;
+            (1..n as usize).map(|i| pitch * i as f64).collect()
+        } else {
+            Vec::new()
+        };
+        let cuts: Vec<f64> = match staggered && offset > 0.0 {
+            true => cuts.into_iter().map(|c| c + offset).filter(|c| *c <= height - lap + 1e-9).collect(),
+            false => cuts,
+        };
+        lapped(&cuts, height, lap)
+    }
+}
+
+/// The pieces of a bar `height` long cut at `cuts` (rising): each runs from
+/// a cut (or 0) to `lap` past the next one (or to the end).
+fn lapped(cuts: &[f64], height: f64, lap: f64) -> Vec<(f64, f64)> {
+    let lap = if lap.is_finite() { lap.max(0.0) } else { 0.0 };
+    let mut out = Vec::with_capacity(cuts.len() + 1);
+    let mut from = 0.0;
+    for &cut in cuts {
+        if cut <= from || cut >= height {
+            continue;
+        }
+        out.push((from, (cut + lap).min(height)));
+        from = cut;
+    }
+    out.push((from, height));
+    out
 }
 
 /// Reinforcing bars of any shape (bars bent to a schedule's shape codes,

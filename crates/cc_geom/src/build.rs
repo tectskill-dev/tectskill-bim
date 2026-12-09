@@ -1,12 +1,19 @@
 use crate::beam::{BeamGeom, BeamInput, ColumnInput, resolve_beams};
 use crate::polygon;
-use crate::wall::{LayerGap, Opening, WallGeom, WallLine, core_through, embedded_in, resolve_join};
+use crate::wall::{EndJoin, LayerGap, Opening, WallGeom, WallLine, core_through, embedded_in, resolve_join};
 use crate::{Ray, Solid};
-use cc_core::{Category, ElementId, ElementKind, Project, RoofShape, TypeData};
+use cc_core::layer_extent::Extent;
+use cc_core::wall_profile::Chains;
+use cc_core::{Category, ElementId, ElementKind, Project, TypeData};
 use glam::{DVec2, DVec3};
 use std::collections::BTreeMap;
 
 const FRAME: f64 = 0.05;
+
+/// How close to an end of its wall an elevation profile must come to reach it, and
+/// how far past it it must run to run on past it (meters).
+const END_REACH: f64 = 1e-3;
+
 /// Shading color of door and window frames.
 pub const FRAME_COLOR: [u8; 3] = [236, 236, 232];
 
@@ -71,6 +78,7 @@ fn opening_parts_with(
                 plan_only: false,
                 detail: Default::default(),
                 faces: Vec::new(),
+                smooth: Vec::new(),
             })
             .collect();
     };
@@ -172,6 +180,10 @@ pub struct ModelGeometry {
     pub valves: BTreeMap<ElementId, crate::mep::ValveGeom>,
     /// Where pipes, conduits and cable trays meet: nodes, fittings, valves and attached fixtures and devices.
     pub mep: crate::mep_net::MepNetwork,
+    /// Cut length of each pipe, conduit and lightning conductor run: its
+    /// length less the laying lengths of the catalog fittings on it
+    /// ([`Self::pipe_cut_length`]).
+    pub pipe_cuts: BTreeMap<ElementId, f64>,
     /// Foundations: plan outline and elevations (strips meet at corners like beams).
     pub foundations: BTreeMap<ElementId, FoundationGeom>,
     /// Boundary of each enclosed room (missing when the room is not enclosed).
@@ -191,6 +203,9 @@ pub struct ModelGeometry {
     pub masses: BTreeMap<ElementId, crate::mass::MassGeom>,
     /// Roofs: their framing members and covering figures.
     pub roof_framing: BTreeMap<ElementId, crate::roof_framing::RoofFramingGeom>,
+    /// Roofs joined to others, and the roofs they cut: what each join made
+    /// of them (see [`crate::roof_join`]).
+    pub roof_joins: BTreeMap<ElementId, crate::roof_join::RoofJoinGeom>,
     /// Terrain surfaces: triangles, elevations, area and volume.
     pub topographies: BTreeMap<ElementId, crate::topography::TopoGeom>,
     /// Building pads graded into their terrains (see [`crate::pad`]).
@@ -309,6 +324,30 @@ pub fn column_outline(project: &Project, data: &TypeData, position: DVec2, rotat
         .unwrap_or_default()
 }
 
+/// What beam ends frame into, as the joins see it: a structural column (the
+/// convex hull of its section: the box of an I, C or L) or a pile cap that
+/// is not a ring, with its plan outline and its bottom and top elevations.
+pub(crate) fn support_input(project: &Project, e: &cc_core::Element) -> Option<ColumnInput> {
+    match (&e.kind, project.element_type(e.type_id).map(|t| &t.data)) {
+        (ElementKind::Column(c), Some(data @ TypeData::Column { .. })) if c.structural => Some(ColumnInput {
+            element: e.id,
+            outline: polygon::convex_hull(&column_outline(project, data, c.position, c.rotation_deg)),
+            z_range: project.column_span(e, c),
+        }),
+        // Tie beams stop at the faces of the pile caps they frame into (not a ring's).
+        (ElementKind::Foundation(_), Some(TypeData::Foundation { thickness, .. })) => {
+            let cap = crate::pile::cap_geom(project, e)?;
+            if matches!(cap.outline, cc_core::pile::CapOutline::Ring { .. }) {
+                return None;
+            }
+            let outline = cap.loops().into_iter().next()?;
+            let top = project.level_elevation(e.level) + project.pile_cap(e).map_or(0.0, |c| c.top_offset);
+            Some(ColumnInput { element: e.id, outline, z_range: (top - thickness, top) })
+        }
+        _ => None,
+    }
+}
+
 /// A `width` x `depth` rectangle (counter-clockwise) centered at `position`,
 /// turned by `rotation_deg`: the footprint of a pad footing.
 pub fn rect_outline(width: f64, depth: f64, position: DVec2, rotation_deg: f64) -> Vec<DVec2> {
@@ -423,7 +462,7 @@ impl ModelGeometry {
         geom.build_foundations(project);
         geom.build_piles(project);
         geom.build_structure(project);
-        geom.rebar = crate::rebar::build_rebar(project, &geom.beams, &geom.walls, &geom.foundations);
+        geom.rebar = crate::rebar::build_rebar(project, &geom.beams, &geom.walls, &geom.foundations, &geom.piles);
         geom.build_connections(project);
         geom.build_components(project);
         geom.build_masses(project);
@@ -539,17 +578,18 @@ impl ModelGeometry {
                 resolved.entry(key).or_insert_with(|| crate::resolve_instance(ty, def, e, Some(c), &[])).clone()
             };
             let parts = place_parts(project, e, c, local);
+            let first = self.solids.len();
             for part in parts.iter().filter(|p| !p.plan_only) {
                 let mut s = Solid::of_material(e.id, e.category(), project, &part.material);
                 s.detail = part.detail;
-                if part.faces.is_empty() {
-                    s.add_prism(&part.footprint, |_| part.z0, |_| part.z1);
-                } else {
-                    s.add_polygons(part.faces.clone());
-                }
+                s.add_part(part);
                 if !s.faces.is_empty() {
                     self.solids.push(s);
                 }
+            }
+            // The slices of a curved body read as one.
+            if let Some(pieces) = self.solids.get_mut(first..) {
+                crate::join_pieces(pieces);
             }
             self.components.insert(e.id, parts);
         }
@@ -631,8 +671,16 @@ impl ModelGeometry {
                 }
                 (ElementKind::Railing(r), TypeData::Railing { .. }) => crate::add_railing(project, e, r, &mut s),
                 (ElementKind::Sweep(sw), TypeData::Sweep { .. }) => {
-                    let Some(faces) = crate::profile_sweep::sweep_faces(project, e, sw) else { continue };
-                    s.add_polygons(faces);
+                    let Some(mesh) = crate::profile_sweep::sweep_mesh(project, e, sw) else { continue };
+                    for (face, smooth) in mesh.faces.into_iter().zip(mesh.smooth) {
+                        let before = s.faces.len();
+                        s.add_polygons([face]);
+                        s.faces.iter_mut().skip(before).for_each(|f| f.smooth = smooth);
+                    }
+                    // Along arcs: exact (the solid meshes them with chords).
+                    if let Some(volume) = crate::profile_sweep::exact_volume(project, e, sw) {
+                        self.curved_volumes.insert(e.id, volume);
+                    }
                 }
                 _ => continue,
             }
@@ -672,25 +720,7 @@ impl ModelGeometry {
                         bulge: b.bulge,
                     });
                 }
-                (ElementKind::Column(c), Some(data @ TypeData::Column { .. })) if c.structural => {
-                    columns.push(ColumnInput {
-                        element: e.id,
-                        // Beams frame into the hull: the box of an I, C or L.
-                        outline: polygon::convex_hull(&column_outline(project, data, c.position, c.rotation_deg)),
-                        z_range: project.column_span(e, c),
-                    });
-                }
-                // Tie beams stop at the faces of the pile caps they frame into (not a ring's).
-                (ElementKind::Foundation(_), Some(TypeData::Foundation { thickness, .. })) => {
-                    let Some(cap) = crate::pile::cap_geom(project, e) else { continue };
-                    if matches!(cap.outline, cc_core::pile::CapOutline::Ring { .. }) {
-                        continue;
-                    }
-                    let Some(outline) = cap.loops().into_iter().next() else { continue };
-                    let top = project.level_elevation(e.level) + project.pile_cap(e).map_or(0.0, |c| c.top_offset);
-                    columns.push(ColumnInput { element: e.id, outline, z_range: (top - thickness, top) });
-                }
-                _ => {}
+                _ => columns.extend(support_input(project, e)),
             }
         }
         self.beams = resolve_beams(&beams, &columns).into_iter().map(|g| (g.element, g)).collect();
@@ -870,6 +900,26 @@ impl ModelGeometry {
         crate::room_boundary(&self.bounding_footprints(project, level, phase), point)
     }
 
+    /// The boundary of the space around `point` on `level` in `phase` (see
+    /// [`ModelGeometry::room_at`]) as edges that name the wall each lies on.
+    pub fn room_edges_at(
+        &self,
+        project: &Project,
+        level: cc_core::LevelId,
+        point: DVec2,
+        phase: Option<cc_core::PhaseId>,
+    ) -> Option<Vec<crate::BoundaryEdge>> {
+        let boundary = self.room_at(project, level, point, phase)?;
+        let phase = phase.and_then(|ph| project.phase_index(ph)).or(project.phases.len().checked_sub(1));
+        let walls: Vec<(ElementId, Vec<DVec2>)> = project
+            .walls()
+            .filter(|(e, w)| e.level == level && w.room_bounding)
+            .filter(|(e, _)| phase.is_none_or(|ph| project.stands_after(e, ph)))
+            .filter_map(|(e, _)| Some((e.id, self.walls.get(&e.id)?.footprint())))
+            .collect();
+        Some(crate::boundary_edges(&boundary, &walls))
+    }
+
     /// Rooms are bounded by the walls standing at the end of the phase
     /// they are created in.
     fn build_rooms(&mut self, project: &Project) {
@@ -932,11 +982,13 @@ impl ModelGeometry {
     /// centerline the top follows the plane of the target's underside above
     /// it (the lowest where several meet, as along a ridge), and keeps its
     /// own height where the target is not above. A wall straddling the
-    /// target's edge counts as under it. Arc walls keep their own top.
+    /// target's edge counts as under it. A roof joined with others counts
+    /// with them (see [`crate::roof_join::joined_group`]). Arc walls keep
+    /// their own top.
     fn attach_wall_tops(&mut self, project: &Project) {
         let attached: Vec<(ElementId, ElementId)> = project
             .walls()
-            .filter(|(_, w)| w.bulge.abs() < 1e-9)
+            .filter(|(_, w)| w.bulge.abs() < 1e-9 && w.profile.is_none() && w.spline.is_none())
             .filter_map(|(e, w)| Some((e.id, w.attach_top?)))
             .collect();
         if attached.is_empty() {
@@ -948,10 +1000,13 @@ impl ModelGeometry {
             // Curtain walls keep their grid under a flat top.
             let Some(g) = self.walls.get(&wall).filter(|g| g.curtain.is_none()) else { continue };
             // The target's undersides (faces turned down) as plan outlines,
-            // reaching half the wall further, with their planes.
+            // reaching half the wall further, with their planes; a roof's,
+            // and those of the roofs joined with it.
             let reach = g.half + 0.01;
-            let planes: Vec<(Vec<DVec2>, DVec3, DVec3)> = self
-                .body_of(target)
+            let targets = crate::roof_join::joined_group(&self.roof_joins, target);
+            let planes: Vec<(Vec<DVec2>, DVec3, DVec3)> = targets
+                .iter()
+                .flat_map(|t| self.body_of(*t))
                 .flat_map(|s| s.faces.iter())
                 .filter(|f| f.normal.z < -1e-6 && f.verts.len() >= 3)
                 .map(|f| {
@@ -1024,6 +1079,7 @@ impl ModelGeometry {
             let openings = g.openings.clone();
             g.set_openings(openings.into_iter().filter(|o| o.z1 <= low).collect());
             g.set_top_profile(profile);
+            g.split_bands();
             let found = self.solid_index.get(&self.solids, wall).and_then(|positions| {
                 positions
                     .iter()
@@ -1059,14 +1115,19 @@ impl ModelGeometry {
                 .iter()
                 .map(|(e, w)| {
                     let (start, end) = project.wall_axis(e, w);
+                    // A spline wall's centerline, flattened (a curtain wall takes none: it stands
+                    // straight between its ends).
+                    let curtain = project.element_type(e.type_id).is_some_and(|t| t.curtain().is_some());
+                    let path = if curtain { None } else { project.wall_path(e, w).map(std::sync::Arc::new) };
                     WallLine {
                         start,
                         end,
                         half: project.thickness_of(e) * 0.5,
                         join_start: w.join_start,
                         join_end: w.join_end,
-                        bulge: w.bulge,
+                        bulge: if path.is_some() { 0.0 } else { w.bulge },
                         drawn: [w.start, w.end],
+                        path,
                     }
                 })
                 .collect();
@@ -1087,6 +1148,26 @@ impl ModelGeometry {
                 lines[i].join_start = false;
                 lines[i].join_end = false;
             }
+            // Elevation profiles of straight walls that are not curtain walls, in
+            // absolute heights; an end a profile stops short of or runs on past joins nothing.
+            let profiles: Vec<Option<Chains>> = walls
+                .iter()
+                .enumerate()
+                .map(|(i, (e, w))| {
+                    if curtains[i].is_some() || w.bulge != 0.0 || w.spline.is_some() {
+                        return None;
+                    }
+                    let chains = w.profile.as_ref()?.chains()?;
+                    let base = project.wall_base_z(e, w);
+                    let lift = |pts: &[DVec2]| pts.iter().map(|p| DVec2::new(p.x, p.y + base)).collect();
+                    Some(Chains { bottom: lift(&chains.bottom), top: lift(&chains.top) })
+                })
+                .collect();
+            for (line, chains) in lines.iter_mut().zip(&profiles) {
+                let Some(span) = chains.as_ref().map(Chains::span) else { continue };
+                line.join_start &= span.0.abs() <= END_REACH;
+                line.join_end &= (span.1 - line.start.distance(line.end)).abs() <= END_REACH;
+            }
             // Each wall's layers as `(v_from, v_to, material)` from the left face
             // inward, and the offsets of its core's faces.
             let layered: Vec<Layered> = walls
@@ -1106,13 +1187,80 @@ impl ModelGeometry {
             let mut gaps: Vec<(usize, [DVec2; 2])> = Vec::new();
             let mut layer_gaps: Vec<(usize, LayerGap)> = Vec::new();
             let mut ids = Vec::new();
+            // The heights each wall stands over (a profile's lowest and highest points).
+            let heights: Vec<(f64, f64)> = walls
+                .iter()
+                .zip(&profiles)
+                .map(|((e, w), chains)| match chains {
+                    Some(c) => c.z_range(),
+                    None => (project.wall_base_z(e, w), project.wall_top_z(e, w)),
+                })
+                .collect();
+            // How far below its bottom each wall's lowest layer runs (see `cc_core::layer_extent`),
+            // and the layers' own extents of the walls that have them.
+            let types: Vec<Option<&cc_core::ElementType>> =
+                walls.iter().map(|(e, _)| project.element_type(e.type_id)).collect();
+            let lowest: Vec<f64> = types
+                .iter()
+                .map(|t| t.map_or(0.0, |t| t.layers().iter().map(|l| l.base_offset).fold(0.0, f64::min)))
+                .collect();
+            let extents: Vec<Vec<Extent>> = types
+                .iter()
+                .map(|t| match t.map(|t| t.layers()).filter(|l| cc_core::layer_extent::any(l)) {
+                    Some(layers) => layers.iter().map(Extent::of).collect(),
+                    None => Vec::new(),
+                })
+                .collect();
+            let reach: Vec<(f64, f64)> = heights.iter().zip(&lowest).map(|(&(b, t), below)| (b + below, t)).collect();
             for (i, (e, w)) in walls.iter().enumerate() {
-                let base_z = project.wall_base_z(e, w);
-                let top_z = project.wall_top_z(e, w);
+                let chains = profiles.get(i).cloned().flatten();
+                // A profiled wall keeps its nominal base (sills are measured from it); its top is the profile's highest.
+                let (base_z, top_z) = match &chains {
+                    Some(c) => {
+                        let base = project.wall_base_z(e, w);
+                        (base, c.z_range().1.max(base + 0.01))
+                    }
+                    None => heights.get(i).copied().unwrap_or_default(),
+                };
                 let ty = project.element_type(e.type_id);
                 let (layers, core) = layered[i].clone();
-                let (start_join, end_join) = (resolve_join(&lines, i, true), resolve_join(&lines, i, false));
-                let mut g = WallGeom::new(e.id, lines[i], base_z, top_z, start_join, end_join, layers);
+                // Walls meet only those they stand beside at some height: a wall wholly below or
+                // above another (a foundation wall under a parapet on the same lines) joins neither.
+                // A wall stands as low as its lowest layer.
+                let low = base_z + lowest.get(i).copied().unwrap_or(0.0);
+                let near: Vec<usize> = (0..lines.len())
+                    .filter(|&j| j == i || reach.get(j).is_some_and(|&(b, t)| b < top_z - 1e-6 && low < t - 1e-6))
+                    .collect();
+                let (start_join, end_join) = if near.len() == lines.len() {
+                    (resolve_join(&lines, i, true), resolve_join(&lines, i, false))
+                } else {
+                    let local: Vec<WallLine> = near.iter().filter_map(|&j| lines.get(j).cloned()).collect();
+                    let me = near.iter().position(|&j| j == i).unwrap_or(0);
+                    // Back to indices into every wall of the level.
+                    let global = |join: Option<EndJoin>| {
+                        join.map(|j| EndJoin { host: j.host.and_then(|h| near.get(h).copied()), ..j })
+                    };
+                    (global(resolve_join(&local, me, true)), global(resolve_join(&local, me, false)))
+                };
+                let mut g =
+                    WallGeom::new(e.id, lines[i].clone(), base_z, top_z, start_join.clone(), end_join.clone(), layers);
+                // A slanted wall leans about its base; one that cannot lean stands upright.
+                if w.slant_conflict(curtains[i].is_some()).is_none() {
+                    g.slant = w.slant();
+                }
+                // A profile short of an end or running on past it along the wall's line: the
+                // body ends square where it does.
+                if let Some(c) = &chains {
+                    let (a, b) = c.span();
+                    if a.abs() > END_REACH {
+                        g.start_ext = (a, a);
+                        g.start_tip.clear();
+                    }
+                    if (b - g.length).abs() > END_REACH {
+                        g.end_ext = (b, b);
+                        g.end_tip.clear();
+                    }
+                }
                 g.core = core;
                 // Where this wall meets another in a T, that wall's face opens; its
                 // core runs on through the other wall's outer layers to its core.
@@ -1129,8 +1277,14 @@ impl ModelGeometry {
                         layer_gaps.push((host, gap));
                     }
                 }
-                // Curtain walls host no doors or windows: their panels are the openings.
-                let hosted = hosted_by.get(&e.id).into_iter().flatten().copied().filter(|_| curtains[i].is_none());
+                // Curtain walls host no doors or windows: their panels are the openings. Spline
+                // walls host none yet.
+                let hosted = hosted_by
+                    .get(&e.id)
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .filter(|_| curtains[i].is_none() && g.spline.is_none());
                 // Doors and windows open the wall through; niches recess one face.
                 let mut openings: Vec<Opening> = Vec::new();
                 let mut recesses: Vec<crate::wall::Recess> = Vec::new();
@@ -1150,7 +1304,18 @@ impl ModelGeometry {
                     }
                 }
                 openings.extend(embedded.iter().filter(|(j, _)| *j == i).map(|(_, o)| o.clone()));
+                // In a profiled wall, doors, windows and niches that do not lie inside it are left out.
+                if let Some(c) = &chains {
+                    openings.retain(|o| c.holds(o.u0, o.u1, o.z0, o.z1));
+                    recesses.retain(|r| c.holds(r.u0, r.u1, r.z0, r.z1));
+                }
                 g.set_openings(openings);
+                if let Some(c) = chains {
+                    g.set_elevation(c);
+                }
+                // Layers with extents of their own step the body across the wall.
+                g.layer_extents = extents.get(i).cloned().unwrap_or_default();
+                g.split_bands();
                 g.set_recesses(recesses);
                 if let Some(system) = curtains[i] {
                     let c = crate::curtain::build(project, e, &g, system);
@@ -1186,6 +1351,7 @@ impl ModelGeometry {
         let mut symbols = Vec::new();
         let mut memo = OpeningMemo::default();
         for wall in self.walls.values() {
+            let from = symbols.len();
             for o in &wall.openings {
                 let Some(e) = project.element(o.element) else { continue };
                 symbols.extend(opening_symbols(project, e, wall, o));
@@ -1193,6 +1359,7 @@ impl ModelGeometry {
                 // In an arc wall the pieces are square to the wall at the opening's center.
                 let (origin, dir, normal) = wall.frame_at((o.u0 + o.u1) * 0.5);
                 let world = |p: DVec2| origin + dir * (o.u0 + p.x) + normal * p.y;
+                let first = self.solids.len();
                 let mut placed = Vec::with_capacity(parts.len());
                 for mut p in parts {
                     p.footprint = p.footprint.iter().map(|q| world(*q)).collect();
@@ -1213,16 +1380,21 @@ impl ModelGeometry {
                     } else {
                         Solid::of_material(e.id, e.category(), project, &p.material)
                     };
-                    if p.faces.is_empty() {
-                        s.add_prism(&p.footprint, |_| p.z0, |_| p.z1);
-                    } else {
-                        s.add_polygons(p.faces.clone());
-                    }
+                    s.add_part(&p);
                     s.detail = p.detail;
                     if !s.faces.is_empty() {
                         self.solids.push(s);
                     }
                     placed.push(p);
+                }
+                if let Some(pieces) = self.solids.get_mut(first..) {
+                    crate::join_pieces(pieces);
+                }
+                // In a slanted wall the door or window leans with it.
+                if wall.slant != 0.0 {
+                    for piece in self.solids.get_mut(first..).into_iter().flatten() {
+                        piece.shear(wall.base_z, wall.normal * wall.slant);
+                    }
                 }
                 fills.insert(e.id, placed);
             }
@@ -1238,12 +1410,35 @@ impl ModelGeometry {
                     lines: Vec::new(),
                 });
             }
+            shear_symbols(symbols.get_mut(from..).unwrap_or_default(), wall);
         }
         self.opening_fills = fills;
         self.opening_symbols = symbols;
     }
+}
 
+/// Leans the opening symbols a slanted wall hosts with it.
+fn shear_symbols(symbols: &mut [OpeningSymbol], wall: &WallGeom) {
+    if wall.slant == 0.0 {
+        return;
+    }
+    let lean = wall.normal * wall.slant;
+    let shear = |p: &mut DVec3| *p += lean.extend(0.0) * (p.z - wall.base_z);
+    for s in symbols.iter_mut() {
+        s.outline.iter_mut().for_each(shear);
+        for (a, b, _) in &mut s.lines {
+            shear(a);
+            shear(b);
+        }
+        let n = s.normal;
+        s.normal = DVec3::new(n.x, n.y, n.z - lean.dot(n.truncate())).normalize_or_zero();
+    }
+}
+
+impl ModelGeometry {
     fn build_slabs(&mut self, project: &Project) {
+        // Roofs joined to others first: what each keeps (see [`crate::roof_join`]).
+        let joins = crate::roof_join::resolve(project);
         for e in project.elements.values() {
             let Some(ty) = project.element_type(e.type_id) else { continue };
             let level_z = project.level_elevation(e.level);
@@ -1290,65 +1485,20 @@ impl ModelGeometry {
                         s.add_prism_with_holes(&polygon::ccw(&c.boundary), &holes, |_| bottom, |_| bottom + thk);
                     }
                 }
-                ElementKind::Roof(r) => {
-                    let fp = polygon::ccw(&polygon::offset(&r.footprint, r.overhang));
-                    // Openings shrink by the overhang (the eaves reach over them), clockwise.
-                    let holes: Vec<Vec<DVec2>> = r
-                        .holes
-                        .iter()
-                        .map(|h| {
-                            let mut h = polygon::offset(h, -r.overhang);
-                            h.reverse();
-                            h
-                        })
-                        .filter(|h| h.len() >= 3 && polygon::signed_area(h) < 0.0)
-                        // Shafts cut their own outline: no eaves reach over them.
-                        .chain(r.cuts.iter().map(|c| {
-                            let mut c = polygon::ccw(c);
-                            c.reverse();
-                            c
-                        }))
-                        .collect();
-                    let base = level_z + r.base_offset;
-                    match r.shape {
-                        RoofShape::Flat => s.add_prism_with_holes(&fp, &holes, |_| base, |_| base + thk),
-                        RoofShape::Shed { slope, direction_deg } => {
-                            let a = direction_deg.to_radians();
-                            let d = DVec2::new(a.cos(), a.sin());
-                            let min = fp.iter().map(|p| p.dot(d)).fold(f64::INFINITY, f64::min);
-                            let vertical_thk = thk * (1.0 + slope * slope).sqrt();
-                            let bottom = move |p: DVec2| base + slope * (p.dot(d) - min);
-                            s.add_prism_with_holes(&fp, &holes, bottom, move |p| bottom(p) + vertical_thk);
-                        }
-                        RoofShape::Gable { slope, .. } | RoofShape::Hip { slope } => {
-                            let ridge = match r.shape {
-                                RoofShape::Gable { ridge_deg, .. } => Some(DVec2::from_angle(ridge_deg.to_radians())),
-                                _ => None,
-                            };
-                            let vertical_thk = thk * (1.0 + slope * slope).sqrt();
-                            let mut loops = vec![fp.clone()];
-                            loops.extend(holes.iter().cloned());
-                            let own = crate::roofs::ccw_edge_slopes(r);
-                            let weights = crate::roofs::eave_weights(&loops, slope, ridge, &own);
-                            let sloped = weights.iter().flatten().any(|w| *w > 0.0);
-                            match crate::skeleton::skeleton(&loops, &weights) {
-                                Ok(sk) if sloped => {
-                                    crate::roofs::add_skeleton_roof(&mut s, &sk, base, vertical_thk);
-                                    self.roof_ridges.insert(e.id, sk.lines);
-                                }
-                                // Should the skeleton fail, the lowest planes of the outline.
-                                Err(_) if sloped && holes.is_empty() => {
-                                    let slopes = crate::roofs::edge_slopes(&fp, slope, ridge, &own);
-                                    let eaves = crate::roofs::sloped_eaves(&fp, &slopes);
-                                    crate::roofs::add_pitched_roof(&mut s, &fp, &eaves, base, vertical_thk);
-                                    let regions = crate::roofs::roof_regions(&fp, &eaves);
-                                    self.roof_ridges.insert(e.id, crate::roofs::ridge_lines(&fp, &regions));
-                                }
-                                _ => s.add_prism_with_holes(&fp, &holes, |_| base, |_| base + thk),
-                            }
+                ElementKind::Roof(r) => match joins.surfaces.get(&e.id) {
+                    // A roof in a join: its pieces as the join left them.
+                    Some(surface) => {
+                        crate::roof_join::add_pieces(&mut s, &surface.pieces, surface.thickness);
+                        self.roof_ridges.insert(e.id, surface.lines.clone());
+                    }
+                    None => {
+                        let body = crate::roofs::body(r, level_z, thk);
+                        body.add_to(&mut s);
+                        if let Some(lines) = body.lines() {
+                            self.roof_ridges.insert(e.id, lines);
                         }
                     }
-                }
+                },
                 _ => continue,
             }
             // A roof's framing and covering figures, from its sloped faces.
@@ -1368,6 +1518,7 @@ impl ModelGeometry {
             }
             self.solids.push(s);
         }
+        self.roof_joins = joins.joins;
     }
 
     pub fn solids_of(&self, id: ElementId) -> impl Iterator<Item = &Solid> {
@@ -1595,6 +1746,7 @@ mod tests {
                     phase_demolished: None,
                     design_option: None,
                     paints: Vec::new(),
+                    plugin_data: Default::default(),
                 });
             }
             let id = ElementId(e.alloc_id());
@@ -1616,6 +1768,7 @@ mod tests {
                 phase_demolished: None,
                 design_option: None,
                 paints: Vec::new(),
+                plugin_data: Default::default(),
             });
             let id = ElementId(e.alloc_id());
             e.add_element(Element {
@@ -1630,6 +1783,7 @@ mod tests {
                 phase_demolished: None,
                 design_option: None,
                 paints: Vec::new(),
+                plugin_data: Default::default(),
             });
         });
         doc
@@ -1656,6 +1810,7 @@ mod tests {
                 phase_demolished: None,
                 design_option: None,
                 paints: Vec::new(),
+                plugin_data: Default::default(),
             });
         });
         (doc, beam)
@@ -1751,6 +1906,7 @@ mod tests {
                     phase_demolished: None,
                     design_option: None,
                     paints: Vec::new(),
+                    plugin_data: Default::default(),
                 })
             };
             let arc =
@@ -1862,6 +2018,7 @@ mod tests {
                     phase_demolished: None,
                     design_option: None,
                     paints: Vec::new(),
+                    plugin_data: Default::default(),
                 })
             };
             let top = WallTop::Level { level: upper, offset: 0.0 };
@@ -1887,6 +2044,7 @@ mod tests {
                     height: 3.0,
                     top,
                     structural: true,
+                    base_support: Default::default(),
                 }),
             );
             let beam = add(

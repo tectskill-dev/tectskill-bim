@@ -125,7 +125,11 @@ fn bars_by_face_share_the_corner_bars() {
     let side = ((ro * reach(ro).cos() - ri * reach(ri).cos()).powi(2)
         + (ro * reach(ro).sin() - ri * reach(ri).sin()).powi(2))
     .sqrt();
-    let exact = 2.0 * ro * reach(ro) + 2.0 * ri * reach(ri) + 2.0 * side;
+    // And the two hooks that close it: each a 135° (3/4 pi) bend around a pin, its center
+    // line 2 diameters out, and a straight end of 10 diameters, at least 5 cm.
+    let d = loops.diameter;
+    let hooks = 2.0 * (0.75 * std::f64::consts::PI * 2.0 * d + (10.0 * d).max(0.05));
+    let exact = 2.0 * ro * reach(ro) + 2.0 * ri * reach(ri) + 2.0 * side + hooks;
     assert!((tie.length() - exact).abs() < 1e-9, "{} vs {exact}", tie.length());
     assert_eq!(loops.count(), ((height - 0.06) / 0.15).floor() as usize + 1);
     // The schedule's weight is the hand calculation's.
@@ -205,6 +209,79 @@ fn cross_ties_link_the_bars_between_the_corners() {
 }
 
 #[test]
+fn cross_ties_can_be_limited_to_some_faces() {
+    let mut s = Session::default();
+    let column = sector_column(&mut s, [0.0, 0.0]);
+    let bars = json!({"host": column.0, "layout": "perimeter", "faces": [7, 3, 7, 3], "cover": 0.03});
+    run(&mut s, "rebar_create", bars);
+    // The faces are named: the sector's outer arc, its end side, inner arc and start side.
+    let faces = run(&mut s, "element_get", json!({"id": column.0}))["derived"]["faces"].clone();
+    let names: Vec<&str> = faces.as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["outer_arc", "end_side", "inner_arc", "start_side"]);
+    // Only the bars of the two arcs (by name or index): the tie across between the middle
+    // bars of the radial faces is left out, the five ties between the arcs stay.
+    let args = json!({"host": column.0, "layout": "ties", "spacing": 0.3, "tie_faces": ["inner_arc", 0, "inner_arc"]});
+    let arcs = id(&run(&mut s, "rebar_create", args));
+    let all = id(&run(&mut s, "rebar_create", json!({"host": column.0, "layout": "ties", "spacing": 0.3})));
+    let geom = s.geom().clone();
+    let per_level = |set: &cc_geom::rebar::RebarGeom| {
+        let z0 = set.bars[0].points[0].z;
+        set.bars.iter().filter(|b| close(b.points[0].z, z0)).count()
+    };
+    assert_eq!((per_level(&geom.rebar[&arcs]), per_level(&geom.rebar[&all])), (5, 6));
+    let longest = |set: &cc_geom::rebar::RebarGeom| {
+        set.bars.iter().map(|b| b.points[0].distance(b.points[1])).fold(0.0, f64::max)
+    };
+    assert!(longest(&geom.rebar[&arcs]) < 0.3 && longest(&geom.rebar[&all]) > 0.5);
+    // Kept with the set, each face once and in order.
+    let ElementKind::Rebar(r) = &s.project().element(arcs).unwrap().kind else { panic!("rebar") };
+    assert_eq!(r.layout, cc_core::RebarLayout::Ties { spacing: 0.3, faces: vec![0, 2] });
+    // Faces the section has, with ties only.
+    let ties = |faces: Value| json!({"host": column.0, "layout": "ties", "tie_faces": faces});
+    assert_eq!(fails(&mut s, "rebar_create", ties(json!([4]))), ErrorCode::InvalidArguments);
+    assert_eq!(fails(&mut s, "rebar_create", ties(json!([]))), ErrorCode::InvalidArguments);
+    let stirrups = json!({"host": column.0, "layout": "stirrups", "tie_faces": [0]});
+    assert_eq!(fails(&mut s, "rebar_create", stirrups), ErrorCode::InvalidArguments);
+    assert_eq!(fails(&mut s, "rebar_create", ties(json!(["top"]))), ErrorCode::InvalidArguments);
+    // `element_set` checks the faces too, and an empty list ties every face again.
+    let set = |faces: Value| json!({"id": arcs.0, "params": {"layout": {"Ties": {"spacing": 0.3, "faces": faces}}}});
+    assert_eq!(fails(&mut s, "element_set", set(json!([0, 7]))), ErrorCode::InvalidArguments);
+    run(&mut s, "element_set", set(json!([])));
+    assert_eq!(per_level(&s.geom().rebar[&arcs]), 6);
+}
+
+#[test]
+fn rectangular_faces_are_named_by_where_they_face() {
+    let mut s = Session::default();
+    let column = id(&run(&mut s, "column_create", json!({"position": [0, 0]})));
+    let faces = run(&mut s, "element_get", json!({"id": column.0}))["derived"]["faces"].clone();
+    let mut names: Vec<String> =
+        faces.as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().to_string()).collect();
+    names.sort();
+    assert_eq!(names, ["x_max", "x_min", "y_max", "y_min"]);
+}
+
+#[test]
+fn repair_cleans_the_faces_of_ties() {
+    // A crafted file: faces repeated, out of order and past the most a section has.
+    let mut s = Session::default();
+    let column = sector_column(&mut s, [0.0, 0.0]);
+    run(&mut s, "rebar_create", json!({"host": column.0, "layout": "perimeter", "faces": [7, 3, 7, 3]}));
+    let ties = id(&run(&mut s, "rebar_create", json!({"host": column.0, "layout": "ties", "spacing": 0.3})));
+    let mut project = s.project().clone();
+    if let Some(e) = project.elements.get_mut(&ties)
+        && let ElementKind::Rebar(r) = &mut e.kind
+    {
+        r.layout = cc_core::RebarLayout::Ties { spacing: 0.3, faces: vec![2, 0, 2, 1000] };
+    }
+    let (repaired, count) = cc_core::from_ron_with_repairs(&cc_core::to_ron(&project).unwrap()).unwrap();
+    assert!(count > 0);
+    let ElementKind::Rebar(r) = &repaired.element(ties).unwrap().kind else { panic!("rebar") };
+    // The set is kept (not dropped for its list), its faces cleaned.
+    assert_eq!(r.layout, cc_core::RebarLayout::Ties { spacing: 0.3, faces: vec![0, 2] });
+}
+
+#[test]
 fn a_polygon_section_has_a_face_per_side() {
     let mut s = Session::default();
     // An L of 60 x 60 cm with legs 20 cm thick.
@@ -233,7 +310,11 @@ fn a_polygon_section_has_a_face_per_side() {
     let r = s.geom().rebar[&ties].clone();
     assert_eq!(r.bars[0].points.len(), 6);
     let c = 0.03 + r.diameter / 2.0;
-    assert!(close(r.bars[0].length(), 2.4 - 8.0 * c), "{}", r.bars[0].length());
+    // Closed by two 135° hooks (3/4 pi around a pin, center line 2 diameters out) with
+    // straight ends of 10 diameters, at least 5 cm.
+    let d = r.diameter;
+    let hooks = 2.0 * (0.75 * std::f64::consts::PI * 2.0 * d + (10.0 * d).max(0.05));
+    assert!(close(r.bars[0].length(), 2.4 - 8.0 * c + hooks), "{}", r.bars[0].length());
 }
 
 #[test]
@@ -294,10 +375,14 @@ fn overlapping_stirrups_go_around_the_rectangles_of_the_section() {
     let (one, two) = (&geom.rebar[&one], &geom.rebar[&two]);
     assert_eq!(two.count(), 2 * one.count());
     let c = 0.03 + two.diameter / 2.0;
+    // Each closed by two 135° hooks: a bend of 3/4 pi around a pin (center line 2 diameters
+    // out) and a straight end of 10 diameters, at least 5 cm.
+    let d = two.diameter;
+    let hooks = 2.0 * (0.75 * std::f64::consts::PI * 2.0 * d + (10.0 * d).max(0.05));
     for bar in &two.bars {
         // Each leg of the L: 60 x 20 cm less the cover all around, closed, with four square corners.
         assert!(bar.closed && bar.points.len() == 4, "{bar:?}");
-        assert!(close(bar.length(), 2.0 * (0.6 + 0.2) - 8.0 * c), "{}", bar.length());
+        assert!(close(bar.length(), 2.0 * (0.6 + 0.2) - 8.0 * c + hooks), "{}", bar.length());
     }
     // The two of a level cross: one lies along X, the other along Y.
     let wide = |b: &cc_geom::rebar::Bar| (b.points[1] - b.points[0]).length() > (b.points[2] - b.points[1]).length();

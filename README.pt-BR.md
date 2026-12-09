@@ -4,14 +4,36 @@
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/licen%C3%A7a-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![Rust 2024](https://img.shields.io/badge/rust-2024_edition-orange.svg?logo=rust)](https://www.rust-lang.org/)
 [![IFC4](https://img.shields.io/badge/IFC-exporta_IFC4_%C2%B7_importa_IFC2X3%2FIFC4-0a7bbb.svg)](https://technical.buildingsmart.org/standards/ifc/)
-[![Platforms](https://img.shields.io/badge/plataformas-Windows_%C2%B7_macOS_%C2%B7_Linux-lightgrey.svg)](#executar)
+[![Platforms](https://img.shields.io/badge/plataformas-Windows_%C2%B7_macOS_%C2%B7_Linux-lightgrey.svg)](#baixar)
 [![DCO](https://img.shields.io/badge/DCO-commits_assinados-brightgreen.svg)](CONTRIBUTING.md)
+[![Discord](https://img.shields.io/badge/Discord-entrar-5865F2.svg?logo=discord&logoColor=white)](https://discord.gg/y8ySJZjpK)
+[![Sponsor](https://img.shields.io/badge/Apoiar-%E2%9D%A4-ea4aaa.svg?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/francisreboucas)
 
 Software livre de **Modelagem de Informações da Construção (BIM)**, escrito em Rust e independente de qualquer fornecedor comercial.
 
-[English](README.md) · [Como contribuir](CONTRIBUTING.md) · [Código de conduta](CODE_OF_CONDUCT.md) · [Segurança](SECURITY.md)
+**[Baixar](#baixar)** · [English](README.md) · [Discord](https://discord.gg/y8ySJZjpK) · [Como contribuir](CONTRIBUTING.md) · [Código de conduta](CODE_OF_CONDUCT.md) · [Segurança](SECURITY.md)
 
 Um único modelo paramétrico é a fonte da verdade. Plantas, forros, cortes, elevações, vistas 3D, legendas, tabelas e folhas são *consultas* sobre esse modelo e se atualizam automaticamente a cada alteração.
+
+## Baixar
+
+Grátis e sem cadastro. Cada link baixa a versão mais recente:
+
+| Sistema | Baixar | Instalar |
+|---|---|---|
+| **Windows** (x64) | [**Instalador (.msi)**](https://github.com/francisreboucas/constructcraft/releases/latest/download/constructcraft-x86_64.msi) | Execute-o. Ele instala em Arquivos de Programas com atalho no menu Iniciar, abre arquivos `.ccad` e, opcionalmente, põe o `ccad` no PATH. Versões novas atualizam a instalação existente. |
+| **macOS**, Apple silicon | [**Imagem de disco (.dmg)**](https://github.com/francisreboucas/constructcraft/releases/latest/download/constructcraft-aarch64-apple-darwin.dmg) | Arraste o *ConstructCraft* para *Aplicativos*. |
+| **macOS**, Intel | [**Imagem de disco (.dmg)**](https://github.com/francisreboucas/constructcraft/releases/latest/download/constructcraft-x86_64-apple-darwin.dmg) | Arraste o *ConstructCraft* para *Aplicativos*. |
+| **Linux**, x86_64 | [**AppImage**](https://github.com/francisreboucas/constructcraft/releases/latest/download/constructcraft-x86_64.AppImage) · [Debian/Ubuntu (.deb)](https://github.com/francisreboucas/constructcraft/releases/latest/download/constructcraft_amd64.deb) | AppImage: dê `chmod +x` e execute. `.deb`: `sudo apt install ./constructcraft_amd64.deb`. |
+| **Linux**, arm64 | [**AppImage**](https://github.com/francisreboucas/constructcraft/releases/latest/download/constructcraft-aarch64.AppImage) · [Debian/Ubuntu (.deb)](https://github.com/francisreboucas/constructcraft/releases/latest/download/constructcraft_arm64.deb) | AppImage: dê `chmod +x` e execute. `.deb`: `sudo apt install ./constructcraft_arm64.deb`. |
+
+Qual é o seu Mac? No menu Apple, *Sobre Este Mac* mostra uma linha *Chip* com *Apple M…* nos Macs com Apple silicon e uma linha *Processador* com Intel nos Macs Intel. A [página de download](https://constructcraft.net/#download) escolhe o arquivo do seu sistema.
+
+Os dois pacotes para Linux trazem o atalho e o ícone; o `.deb` também registra o tipo de arquivo `.ccad` e instala o `ccad` em `/usr/bin`. As versões para Linux pedem glibc 2.35 ou posterior (Ubuntu 22.04, Debian 12 e mais novos) e driver Vulkan ou OpenGL.
+
+A página da [última versão](https://github.com/francisreboucas/constructcraft/releases/latest) tem todos os arquivos, também o `.zip` portátil para Windows, os arquivos compactados `.tar.gz` (o do macOS traz o `ccad`) e um `SHA256SUMS.txt` para conferi-los. As [versões anteriores](https://github.com/francisreboucas/constructcraft/releases) continuam lá.
+
+**Primeira abertura.** O instalador e os executáveis do Windows ainda não são assinados digitalmente: a assinatura pelo SignPath está sendo configurada (veja a [política de assinatura de código](#política-de-assinatura-de-código)). Até lá, e enquanto o certificado ganha reputação, o SmartScreen pode avisar: escolha *Mais informações → Executar assim mesmo*. As compilações do macOS ainda não são assinadas. No macOS, o Gatekeeper bloqueia a primeira abertura: clique com o botão direito (Control-clique) no aplicativo e escolha *Abrir* ou, no macOS 15 e posteriores, tente abrir uma vez e clique em *Abrir Mesmo Assim* em *Ajustes do Sistema → Privacidade e Segurança*.
 
 ## Familiar por design
 
@@ -46,18 +68,6 @@ A casa de exemplo, construída por [`examples/showcase.ccmacro`](examples/showca
 | [![Folha](docs/screenshots/pt-BR/sheet.png)](docs/screenshots/pt-BR/sheet.png) | [![Tabela de ambientes](docs/screenshots/pt-BR/schedule.png)](docs/screenshots/pt-BR/schedule.png) |
 | Folha A3 com a planta, um corte e a vista 3D | Tabela de ambientes com totais |
 
-## Instalar
-
-Cada [versão publicada](https://github.com/francisreboucas/constructcraft/releases) traz instaladores, arquivos compactados e um `SHA256SUMS.txt` para conferi-los:
-
-| Sistema | Instalador | Arquivo compactado |
-|---|---|---|
-| Windows (x64) | `constructcraft-vX.Y.Z-x86_64.msi`: instala em Arquivos de Programas com atalho no menu Iniciar, abre arquivos `.ccad` e, opcionalmente, põe o `ccad` no PATH. Versões novas atualizam a instalação existente. | `…-x86_64-pc-windows-msvc.zip` |
-| Linux (x86_64, arm64) | `constructcraft_X.Y.Z_amd64.deb` ou `…_arm64.deb` (Debian, Ubuntu: `sudo apt install ./constructcraft_X.Y.Z_amd64.deb`) ou `constructcraft-vX.Y.Z-x86_64.AppImage` ou `…-aarch64.AppImage` (dê `chmod +x` e execute). Ambos trazem o atalho e o ícone; o `.deb` também registra o tipo de arquivo `.ccad` e instala o `ccad` em `/usr/bin`. | `…-x86_64-unknown-linux-gnu.tar.gz`, `…-aarch64-unknown-linux-gnu.tar.gz` |
-| macOS | `constructcraft-vX.Y.Z-aarch64-apple-darwin.dmg` (Apple silicon) ou `…-x86_64-apple-darwin.dmg` (Intel): arraste o *ConstructCraft* para *Aplicativos*. | `…-apple-darwin.tar.gz` (com o `ccad`) |
-
-As compilações ainda não são assinadas. No Windows, o SmartScreen pode avisar sobre editor desconhecido: escolha *Mais informações → Executar assim mesmo*. No macOS, o Gatekeeper bloqueia a primeira abertura: clique com o botão direito (Control-clique) no aplicativo e escolha *Abrir* ou, no macOS 15 e posteriores, tente abrir uma vez e clique em *Abrir Mesmo Assim* em *Ajustes do Sistema → Privacidade e Segurança*. As versões para Linux pedem glibc 2.35 ou posterior (Ubuntu 22.04, Debian 12 e mais novos) e driver Vulkan ou OpenGL.
-
 ## Executar
 
 ```sh
@@ -74,7 +84,7 @@ Ao iniciar (no máximo uma vez por dia) o aplicativo consulta a API do GitHub pe
 
 ## Idiomas
 
-A interface está disponível em **português (Brasil)**, **inglês**, **espanhol**, **francês**, **alemão**, **italiano**, **laosiano**, **polonês**, **ucraniano**, **chinês tradicional**, **chinês simplificado** e **japonês**, com troca em *Arquivo → Idioma*. A escolha fica salva entre sessões. Na primeira execução vale o idioma do sistema, e `--lang en|pt-BR|es|fr|de|it|lo|pl|uk-UA|zh-TW|zh-CN|ja` força um idioma.
+A interface está disponível em **português (Brasil)**, **inglês**, **espanhol**, **francês**, **alemão**, **italiano**, **laosiano**, **polonês**, **ucraniano**, **russo**, **chinês tradicional**, **chinês simplificado** e **japonês**, com troca em *Arquivo → Idioma*. A escolha fica salva entre sessões. Na primeira execução vale o idioma do sistema, e `--lang en|pt-BR|es|fr|de|it|lo|pl|uk-UA|zh-TW|zh-CN|ja` força um idioma.
 
 Projetos novos recebem os nomes de níveis, materiais, tipos e vistas no idioma ativo. Projetos existentes mantêm seus nomes, pois eles fazem parte dos dados. O separador decimal acompanha o idioma (vírgula ou ponto).
 
@@ -112,18 +122,19 @@ As traduções ficam em `assets/i18n/*.ftl`. Um teste garante que todos os idiom
 - **Exportação IFC4** (*Arquivo → Exportar IFC…*): pavimentos, paredes com aberturas, portas, janelas, pisos, forros, telhados, estrutura e componentes como sólidos extrudados (objetos importados como conjuntos de faces na classe original), com tipos, camadas de materiais, cores e quantitativos. Gerada pelo escritor STEP do próprio ConstructCraft, sem bibliotecas IFC de terceiros.
 - **Importação do SketchUp** (*Inserir → Importar SketchUp…*, do SketchUp 3 ao formato atual): componentes e grupos chegam como elementos de componente com a geometria em malhas fixas, uma peça por material, e cópias de um componente compartilham um tipo; *Carregar componente* também aceita um `.skp` como um componente para posicionar. Lido pelo crate `cc_skp` do próprio ConstructCraft.
 - **Importação IFC** (*Inserir → Importar IFC…*, IFC2X3 e IFC4) sem ignorar classes: pavimentos viram níveis e eixos viram eixos; paredes, portas, janelas, lajes, forros, telhados, ambientes, pilares e vigas viram elementos nativos com tipos (existentes ou novos), materiais e cores sempre que um elemento nativo representa a geometria exatamente. Todo outro objeto físico — escadas, guarda-corpos, perfis, chapas, fachadas-cortina, tubos e conexões de instalações, terreno, classes de outros esquemas — chega como componente genérico que mantém sua classe IFC, tipo predefinido, conjuntos de propriedades e de quantidades (os seus e os do tipo, convertidos para unidades SI) e geometria exata, e é exportado de volta na mesma classe; as aberturas que o atravessam são recortadas da sua geometria. A geometria é lida pelo motor do próprio ConstructCraft: extrusões (com vazios), revoluções, varreduras de disco e de perfil, primitivas e booleanas CSG (união, diferença, interseção), recortes por semiespaço, B-reps facetados e avançados, conjuntos de faces, itens mapeados, todos os perfis paramétricos e curvas com arcos, cônicas e B-splines.
+- **Arquivos do Revit**, em compilações com o recurso opcional `rvt` (*Inserir → Importar Revit…*, *Abrir* ou `rvt_import`): um projeto `.rvt` convertido para IFC4 sem o Revit pelo leitor de código aberto [rvt-rs](https://github.com/DrunkOnJava/rvt-rs) e importado como um arquivo IFC; veja [Vindo do Revit?](#vindo-do-revit).
 - **Desenhos DWG e DXF de fundo** (*Inserir → Importar CAD…*, ou solte o arquivo na janela): um desenho colocado numa planta, elevação, corte ou legenda como linhas cinzas de fundo para traçar por cima, com suas camadas, blocos, arcos e textos; snap nas extremidades, pontos médios e centros; unidades, escala, rotação, cores e visibilidade das camadas nas propriedades. O DXF é lido pelo leitor do próprio ConstructCraft; o DWG pela biblioteca de código aberto acadrust.
 - **Imagens e desenhos SVG** (*Inserir → Importar imagem…*, ou solte o arquivo na janela): uma imagem PNG, JPEG, GIF, BMP ou WebP (uma planta escaneada, uma foto do terreno) ou um desenho SVG colocado numa planta, elevação, corte ou legenda sob o modelo, no tamanho dado pela resolução do arquivo, com escala, rotação e posição como um desenho CAD de fundo; sai nas pranchas e nas exportações PDF, SVG e PNG, e o projeto guarda os bytes do arquivo.
 
 ## Biblioteca de componentes
 
-O [ConstructCraft Components](https://github.com/francisreboucas/constructcraft-components) é uma biblioteca gratuita de componentes `.ccomp` prontos: mobiliário, marcenaria, louças e metais, dispositivos elétricos e iluminação, cada um com vários tamanhos como tipos. As louças trazem as unidades Hunter de contribuição e os pesos relativos, e os dispositivos elétricos o tipo e a potência, para o dimensionamento de tubulações e circuitos. Carregue um arquivo com `component_load` (ou `ccad -p casa.ccad --save run component_load path=…`) e insira com a ferramenta *Componente* (CM). Cada arquivo é gerado e verificado pelo próprio `ccad`; veja o [catálogo](https://github.com/francisreboucas/constructcraft-components/blob/main/CATALOG.md) e como [contribuir com um componente](https://github.com/francisreboucas/constructcraft-components/blob/main/CONTRIBUTING.md).
+O [ConstructCraft Components](https://github.com/francisreboucas/constructcraft-components) é uma biblioteca gratuita de componentes `.ccomp` prontos: mobiliário, marcenaria, louças e metais, dispositivos elétricos e iluminação, cada um com vários tamanhos como tipos. As louças trazem as unidades Hunter de contribuição e os pesos relativos, e os dispositivos elétricos o tipo e a potência, para o dimensionamento de tubulações e circuitos. Carregue um arquivo com `component_load` (ou `ccad -p casa.ccad --save run component_load path=…`) e insira com a ferramenta *Componente* (CM). Cada arquivo é gerado e verificado pelo próprio `ccad`; veja o [catálogo](https://github.com/francisreboucas/constructcraft-components/blob/main/CATALOG.md) e como [contribuir com um componente](https://github.com/francisreboucas/constructcraft-components/blob/main/CONTRIBUTING.md). A biblioteca está publicada no [3D CraftHouse](https://3dcrafthouse.constructcraft.net), com uma prévia 3D de cada componente, e o programa a lista e baixa em *Inserir → Biblioteca de componentes → 3D CraftHouse*.
 
 ## Vindo do Revit?
 
-O ConstructCraft não lê arquivos `.rvt`. Para trazer um modelo do Revit, exporte-o para IFC no próprio Revit (*File → Export → IFC*, IFC4 ou IFC2x3) e abra o arquivo em *Inserir → Importar IFC…*. Pavimentos, paredes, portas, janelas, lajes, forros, telhados, ambientes, pilares e vigas chegam como elementos nativos e editáveis, com seus tipos e materiais; todo o resto chega como objetos genéricos com sua classe IFC e geometria, e a mensagem da importação informa quantos.
+O jeito mais completo de trazer um modelo do Revit é exportá-lo para IFC no próprio Revit (*File → Export → IFC*, IFC4 ou IFC2x3). Abra o arquivo no ConstructCraft com *Abrir* ou *Importar IFC…* (na tela inicial, ou em *Inserir → Importar IFC…*), ou arraste-o para a janela. Pavimentos, paredes, portas, janelas, lajes, forros, telhados, ambientes, pilares e vigas chegam como elementos nativos e editáveis, com seus tipos e materiais; todo o resto chega como objetos genéricos com sua classe IFC e geometria, e a mensagem da importação informa quantos.
 
-Quem não tem o Revit pode usar ferramentas independentes de terceiros que convertem `.rvt` para IFC; verifique por conta própria a cobertura e a licença delas. O ConstructCraft não as inclui nem as endossa.
+Sem o Revit, uma compilação com o recurso opcional `rvt` abre o próprio arquivo `.rvt`. O recurso vem desligado por padrão e os downloads publicados não o têm; compile o aplicativo com `cargo run --release -p cc_app --features rvt` (ou o `ccad` com `cargo run --release -p cc_cli --features rvt`). Depois abra o arquivo com *Abrir*, *Importar Revit…* (na tela inicial ou em *Inserir*) ou `rvt_import`. Ele é convertido para IFC4 pelo [rvt-rs](https://github.com/DrunkOnJava/rvt-rs) (o crate `rvt`, Apache-2.0), um leitor independente e de código aberto de arquivos do Revit que não precisa do Revit, num processo separado, interrompido após 10 minutos, e importado do mesmo jeito. Arquivos salvos pelo Revit 2023 a 2025 chegam mais completos. Um elemento cuja forma o conversor não consegue ler chega como sua caixa envolvente, e a mensagem da importação informa quantos. Famílias paramétricas, vistas e folhas não são trazidas. Confira o resultado com o modelo do Revit antes de confiar nele.
 
 ## Atalhos
 
@@ -150,7 +161,7 @@ Quem não tem o Revit pode usar ferramentas independentes de terceiros que conve
 | TT | Texto | Ctrl+Shift+P | Paleta de comandos |
 | Ctrl+F1 | Recolher / expandir o ribbon | SA | Selecionar todas as instâncias na vista |
 | GP / UG | Agrupar / Desagrupar | ME | Medir entre duas referências |
-| DE | Demolir (na fase da vista) | | |
+| DE | Demolir (na fase da vista) | CS | Criar semelhante (a ferramenta e o tipo do elemento selecionado) |
 
 Navegação 2D: roda do mouse dá zoom e o botão do meio faz pan. Navegação 3D: arrastar com o botão esquerdo orbita, botão direito ou do meio faz pan e a roda dá zoom.
 
@@ -224,7 +235,11 @@ python scripts/validate_ifc.py casa_simples.ifc
 
 ## Apoie o projeto
 
-O ConstructCraft é gratuito e desenvolvido no tempo livre. Se ele é útil para você, um café ajuda a manter o trabalho andando:
+O ConstructCraft é gratuito e desenvolvido no tempo livre. Se ele é útil para você, você pode patrocinar o desenvolvimento pelo [GitHub Sponsors](https://github.com/sponsors/francisreboucas):
+
+<a href="https://github.com/sponsors/francisreboucas"><img src="https://img.shields.io/badge/Patrocinar_no_GitHub-%E2%9D%A4-ea4aaa.svg?logo=githubsponsors&logoColor=white" alt="Patrocinar no GitHub" height="32"></a>
+
+Um café também ajuda a manter o trabalho andando:
 
 <a href="https://www.buymeacoffee.com/francisreboucas"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png" alt="Buy me a coffee" height="48"></a>
 
@@ -232,9 +247,20 @@ Ou escaneie o QR code:
 
 <a href="https://www.buymeacoffee.com/francisreboucas"><img src="docs/images/buymeacoffee-qr.jpeg" alt="QR code da página do Buy Me a Coffee" width="150"></a>
 
+## Política de assinatura de código
+
+Assinatura de código gratuita fornecida por [SignPath.io](https://about.signpath.io), certificado da [SignPath Foundation](https://signpath.org).
+
+Os arquivos do Windows de cada [versão](https://github.com/francisreboucas/constructcraft/releases) (`constructcraft.exe`, `ccad.exe`, o `.zip` portátil e o instalador `.msi`) são compilados a partir deste repositório pelo [workflow de release](.github/workflows/release.yml) em runners hospedados pelo GitHub e, quando a SignPath Foundation emitir o certificado, assinados pelo SignPath; nada compilado em outro lugar é assinado.
+
+- Committers e revisores: os [membros deste repositório](https://github.com/francisreboucas/constructcraft/graphs/contributors); mudanças de colaboradores externos são revisadas antes do merge.
+- Aprovadores: [Francis Rebouças](https://github.com/francisreboucas) aprova cada pedido de assinatura.
+
+**Privacidade.** Este programa não transfere nenhuma informação para outros sistemas em rede, a menos que isso seja especificamente solicitado pelo usuário ou por quem o instala ou opera. As exceções, todas desligáveis ou feitas só a pedido: a verificação de atualizações (no máximo uma vez por dia, uma requisição HTTPS à API de releases do GitHub; desligue em *Sobre* ou com a variável de ambiente `CONSTRUCTCAD_NO_UPDATE_CHECK`), e o mapa, a busca de endereço e o terreno da *Localização do terreno*, a biblioteca de componentes online e o download de plugins, que acessam seus serviços só quando o usuário os abre ou usa.
+
 ## Independência
 
-O ConstructCraft é um projeto independente. O comportamento do programa foi projetado com base em documentação pública, convenções gerais de CAD e retorno dos usuários. Os testes de referência usam valores analíticos e ferramentas de código aberto. O ConstructCraft não tem afiliação com a Autodesk, nem é patrocinado ou endossado por ela. Autodesk e Revit são marcas registradas da Autodesk, Inc.
+O ConstructCraft é um projeto independente. O comportamento do programa foi projetado com base em documentação pública, convenções gerais de CAD e retorno dos usuários. Os testes de referência usam valores analíticos e ferramentas de código aberto. Compilações com o recurso opcional `rvt` leem arquivos do Revit com o rvt-rs, um projeto de código aberto separado, com sua própria política de sala limpa; a compilação padrão e os downloads publicados não o incluem. O ConstructCraft não tem afiliação com a Autodesk, nem é patrocinado ou endossado por ela. Autodesk e Revit são marcas registradas da Autodesk, Inc.
 
 > ConstructCraft is independent. Behaviour is designed from public documentation, general CAD conventions and user feedback. Reference tests use analytic values and open-source tools. ConstructCraft is not affiliated with, sponsored by or endorsed by Autodesk. Autodesk and Revit are trademarks of Autodesk, Inc.
 
@@ -244,4 +270,4 @@ Copyright © Francis Rebouças <francisreboucas@gmail.com>.
 
 O ConstructCraft é distribuído sob a [GNU General Public License v3.0 ou posterior](LICENSE) (GPL-3.0-or-later).
 
-O ícone do aplicativo é de [Magnific – Flaticon](https://www.flaticon.com/) (veja `assets/icons/FLATICON.txt`). A fonte [Inter](https://rsms.me/inter/) incluída é © The Inter Project Authors e distribuída sob a [SIL Open Font License 1.1](assets/fonts/OFL-Inter.txt). A renderização usa o crate [sort-raytracing](https://crates.io/crates/sort-raytracing), distribuído sob a GPL-3.0-only.
+O ícone do aplicativo é de [Magnific – Flaticon](https://www.flaticon.com/) (veja `assets/icons/FLATICON.txt`). A fonte [Inter](https://rsms.me/inter/) incluída é © The Inter Project Authors e distribuída sob a [SIL Open Font License 1.1](assets/fonts/OFL-Inter.txt). As fontes [IBM Plex](https://github.com/IBM/plex) Sans e Mono incluídas são © IBM Corp. e distribuídas sob a [SIL Open Font License 1.1](assets/fonts/OFL-IBMPlex.txt). A renderização usa o crate [sort-raytracing](https://crates.io/crates/sort-raytracing), distribuído sob a GPL-3.0-only. A compressão de malhas Draco usa o crate [draco-core](https://crates.io/crates/draco-core), distribuído sob a Apache-2.0.

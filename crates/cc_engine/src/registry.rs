@@ -26,8 +26,13 @@ pub trait Command: DeserializeOwned + JsonSchema {
     const KIND: CommandKind;
     /// Whether it may read a file named by one of its parameters (an import
     /// of an edit or query command); it then refuses the path when the run
-    /// may not work with files ([`Session::require_files`]).
+    /// may not read it ([`Session::require_read`]).
     const READS_FILES: bool = false;
+    /// Whether every file it reads or writes is named by a parameter that it
+    /// checks with [`Session::require_read`] or [`Session::require_write`]:
+    /// then a run limited to granted paths (a plugin command without the
+    /// `files` permission) may call it, though it is a `File` command.
+    const CHECKS_PATHS: bool = false;
     fn run(self, session: &mut Session) -> Result<Value>;
 }
 
@@ -122,14 +127,15 @@ fn run<C: Command>(session: &mut Session, args: Value) -> Result<Value> {
 }
 
 macro_rules! registry {
-    ($($group:literal => [$($c:ty),* $(,)?]),* $(,)?) => {
+    ($($group:literal => [$($(#[$attr:meta])* $c:ty),* $(,)?]),* $(,)?) => {
         /// Every command, in catalog order (grouped by area).
         pub fn catalog() -> Vec<CommandInfo> {
-            vec![$($(info::<$c>($group)),*),*]
+            vec![$($($(#[$attr])* info::<$c>($group)),*),*]
         }
 
         pub(crate) fn dispatch(session: &mut Session, name: &str, args: Value) -> Result<Value> {
             $($(
+                $(#[$attr])*
                 if name == <$c as Command>::NAME {
                     return run::<$c>(session, args);
                 }
@@ -137,9 +143,22 @@ macro_rules! registry {
             Err(EngineError::new(ErrorCode::UnknownCommand, format!("unknown command: {name}")))
         }
 
+        /// Whether the built-in command `name` checks every path it reads or
+        /// writes ([`Command::CHECKS_PATHS`]).
+        pub fn checks_paths(name: &str) -> bool {
+            $($(
+                $(#[$attr])*
+                if name == <$c as Command>::NAME {
+                    return <$c as Command>::CHECKS_PATHS;
+                }
+            )*)*
+            false
+        }
+
         /// The kind of a built-in command, without building the catalog.
         pub fn command_kind(name: &str) -> Option<CommandKind> {
             $($(
+                $(#[$attr])*
                 if name == <$c as Command>::NAME {
                     return Some(<$c as Command>::KIND);
                 }
@@ -170,11 +189,15 @@ registry![
         project::UnitsSet,
         project::LanguageSet,
         io::IfcImport,
+        #[cfg(feature = "rvt")]
+        io::RvtImport,
         io::SkpImport,
         io::SkpComponentLoad,
         io::ObjImport,
         io::GltfImport,
+        io::GltfComponentLoad,
         io::IfcExport,
+        io::GltfExport,
         io::SheetExport,
         io::ViewExport,
         render::ViewRender,
@@ -205,6 +228,8 @@ registry![
     ],
     "Creating elements" => [
         create::WallCreate,
+        wall_draw::WallsCreate,
+        wall_draw::WallFillet,
         curtain::CurtainTypeCreate,
         curtain::CurtainGet,
         curtain::CurtainGridSet,
@@ -214,12 +239,17 @@ registry![
         create::WindowCreate,
         niche::NicheTypeCreate,
         niche::NicheCreate,
+        wall_opening::WallOpeningTypeCreate,
+        wall_opening::WallOpeningCreate,
+        wall_opening::WallOpeningSet,
         create::FloorCreate,
         create::FloorOpeningAdd,
         create::FloorOpeningRemove,
         create::CeilingCreate,
         create::RoofCreate,
         create::RoofEdgeSet,
+        roof_join::RoofJoin,
+        roof_join::RoofUnjoin,
         create::RoofOpeningRemove,
         create::RoomCreate,
         create::GridCreate,
@@ -241,6 +271,8 @@ registry![
         wall_rebar::WallRebarCreate,
         slab_rebar::SlabRebarCreate,
         strip_rebar::StripRebarCreate,
+        pile_rebar::PileCapRebarCreate,
+        pile_rebar::PileRebarCreate,
         bar_marks::BarMarksList,
         bar_marks::BarMarksUpdate,
         bar_marks::BarMarksRenumber,
@@ -279,6 +311,9 @@ registry![
         sweep::SweepTypeCreate,
         sweep::SweepProfileSet,
         shaft::ShaftCreate,
+        interior::InteriorElevationsCreate,
+        interior::InteriorElevationFacesSet,
+        interior::InteriorElevationModeSet,
         shaft::ShaftTypeCreate,
         topography::TopographyCreate,
         topography::TopographyPointsSet,
@@ -320,6 +355,13 @@ registry![
         mep::MepConnect,
         mep::MepSizing,
         mep::MepSizeApply,
+        pipes::PipeCatalog,
+        pipes::PipeSeriesList,
+        pipes::PipeSeriesGet,
+        pipes::PipeSeriesImport,
+        pipes::PipeSeriesExport,
+        pipes::PipeSeriesDelete,
+        pipes::PipeTypeCreate,
     ],
     "Modifying elements" => [
         modify::ElementsDelete,
@@ -329,15 +371,24 @@ registry![
         modify::ElementsMirror,
         modify::ElementsPin,
         modify::ElementFlip,
+        modify::WallFlip,
         modify::ElementsTurn,
         modify::ElementsExport,
         modify::ElementsPaste,
         modify::WallJoin,
         modify::WallAttach,
+        wall_profile::WallProfileSet,
+        wall_profile::WallProfileSlope,
+        wall_profile::WallProfileRemove,
         modify::GeometryJoin,
         modify::GeometryUnjoin,
         modify::GroupCreate,
         modify::GroupUngroup,
+        modify::GroupRename,
+        modify::GroupAdd,
+        modify::GroupRemove,
+        modify::GroupDelete,
+        modify::GroupPlace,
         modify::TrimCorner,
         modify::TrimExtend,
         modify::ElementSplit,
@@ -352,11 +403,20 @@ registry![
     "Dimensions and text" => [
         annotate::DimensionCreate,
         annotate::TagMove,
+        tags::TagTypeCreate,
+        tags::TagSet,
+        tags::TagGet,
+        tags::FittingTagSet,
+        tags::FittingTags,
+        view_marks::ViewMarkTypeCreate,
+        view_marks::MarkMove,
         annotate::DimensionChainCreate,
         annotate::DimensionOrdinateCreate,
         annotate::DimensionSetValue,
+        annotate::DimensionLock,
         annotate::TextCreate,
         detail::DetailLineCreate,
+        detail::DetailLineFillet,
         detail_component::DetailComponentCreate,
         detail_component::DetailComponentPlace,
         browser::BrowserSchemesList,
@@ -413,6 +473,9 @@ registry![
         materials::MaterialDelete,
         materials::MaterialTextureSet,
         materials::MaterialTextureClear,
+        materials::MaterialCatalog,
+        materials::MaterialLibraryImport,
+        materials::MaterialLibraryExport,
         fill_patterns::FillPatternsList,
         fill_patterns::FillPatternGet,
         fill_patterns::FillPatternCreate,
@@ -441,6 +504,7 @@ registry![
         levels::LevelCreate,
         levels::LevelSet,
         levels::LevelDelete,
+        level_heads::LevelHeadSet,
         views::ViewCreate,
         views::ViewSet,
         schedule::ScheduleGet,
@@ -522,5 +586,14 @@ registry![
         graph::GraphNodes,
         graph::GraphElements,
         graph::GraphRelease,
+    ],
+    "Macros" => [
+        macros::MacroCheck,
+        macros::MacroFormat,
+    ],
+    "Plugin data" => [
+        plugin_data::PluginDataGet,
+        plugin_data::PluginDataSet,
+        plugin_data::PluginDataList,
     ],
 ];

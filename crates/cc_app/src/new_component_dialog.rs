@@ -156,7 +156,9 @@ pub fn place(state: &mut AppState, type_id: ElementTypeId) {
     let Some(ty) = state.project().element_type(type_id) else { return };
     let (category, name) = (ty.category(), ty.name.clone());
     state.set_tool(match category {
-        Category::Door | Category::Window | Category::Niche => crate::tools::Tool::Hosted { category, type_id },
+        Category::Door | Category::Window | Category::Niche | Category::WallOpening => {
+            crate::tools::Tool::Hosted { category, type_id }
+        }
         _ => crate::tools::Tool::Component { type_id },
     });
     state.message = t!("msg-component-created", "name" => name);
@@ -204,7 +206,17 @@ mod tests {
     #[test]
     fn finishing_a_new_component_picks_its_tool() {
         let mut state = state();
-        create(&mut state, "Bancada", ComponentKind::Generic);
+        // A generic component starts empty: finished so, it is kept but not placed.
+        create(&mut state, "Peça", ComponentKind::Generic);
+        let made = state.component_env.as_ref().unwrap().type_id;
+        let Some(TypeData::Component { def, .. }) = state.project().element_type(made).map(|t| &t.data) else {
+            panic!("a component type")
+        };
+        assert!(def.items.is_empty(), "no starting box to delete");
+        crate::component_env::finish(&mut state);
+        assert!(state.project().element_type(made).is_some());
+        assert!(!matches!(state.tool, crate::tools::Tool::Component { .. }), "nothing to place yet");
+        create(&mut state, "Bancada", ComponentKind::Casework);
         let made = state.component_env.as_ref().unwrap().type_id;
         crate::component_env::finish(&mut state);
         assert!(matches!(state.tool, crate::tools::Tool::Component { type_id } if type_id == made));
